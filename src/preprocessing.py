@@ -128,6 +128,11 @@ def normalize_math(text: str) -> str:
     if not text:
         return text
     s = clean_question(text)
+    # [FIX 2026-12 / NEW-MODEL] fold Markdown/LaTeX maths (Qwen-style traces) to
+    # ASCII. Identity on plain text; FADE_LATEX_FOLD=0 turns it off.
+    from extraction import LATEX_FOLD, latex_to_plain
+    if LATEX_FOLD:
+        s = latex_to_plain(s)
     s = _expand_vulgar(s)
     s = _apply(_MATH_MAP, s)
     return s

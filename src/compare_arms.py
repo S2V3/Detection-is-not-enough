@@ -49,6 +49,8 @@ def load_arm(store: str):
     p1c, finc, diag, prev_label = {}, {}, {}, {}
     mode = None
     n_retry = 0
+    n_dup = 0
+    seen_retry = set()
     for ln in open(path):
         if not ln.strip():
             continue
@@ -60,6 +62,14 @@ def load_arm(store: str):
             diag[r["id"]] = r.get("diagnosis")
             prev_label[r["id"]] = r.get("label")
         else:
+            # [FIX 2026-12] ONE retry per question. Some stores hold duplicate
+            # retry rows (6 in the exported generic run), and "any duplicate was
+            # newly correct" silently picked the best of two. Keep the FIRST row
+            # and report how many were dropped, so the dedupe rule is explicit.
+            if r["id"] in seen_retry:
+                n_dup += 1
+                continue
+            seen_retry.add(r["id"])
             n_retry += 1
             mode = mode or r.get("retry_mode")
             if r.get("newly_correct"):
@@ -71,8 +81,11 @@ def load_arm(store: str):
             ver = json.load(open(snap)).get("FADE_CODE_VERSION")
         except Exception:
             pass
+    if n_dup:
+        print(f"  [{os.path.basename(store.rstrip('/'))}] dropped {n_dup} duplicate "
+              "retry rows (kept the first per question)")
     return p1c, finc, diag, {"retry_mode": mode, "version": ver, "n": len(p1c),
-                             "n_retry": n_retry}
+                             "n_retry": n_retry, "n_duplicate_retries": n_dup}
 
 
 def main():

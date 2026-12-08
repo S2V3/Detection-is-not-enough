@@ -40,20 +40,52 @@ def _norm_line(ln: str) -> str:
     return re.sub(r"[^a-z0-9 ]", "", k).strip()
 
 
+# [FIX 2026-12 / NEW-MODEL] LOOP-DETECTION MODE.
+#   "line"  (Llama-2, the paper) -- one verbatim repeat of a substantial line is a loop.
+#   "block" (chat models) -- a loop needs a repeated BLOCK: two consecutive
+#           substantial lines that already appeared consecutively, or one line
+#           seen for the third time. Markdown traces legitimately repeat a line
+#           once ("Calculation: ...", per-round sub-bullets, a plan item reused
+#           as a heading); in "line" mode those stopped Qwen3.5 mid-solution
+#           (12/250 archive traces ended early with no answer, all scored wrong).
+# nm_patch sets "block" for every non-Llama-2 model; FADE_LOOPGUARD overrides.
+import os as _os
+MODE = _os.environ.get("FADE_LOOPGUARD", "line")
+
+
+def loop_onset(lines: list[str], min_len: int, mode: str | None = None):
+    """Index of the first line of a detected loop, or None."""
+    mode = mode or MODE
+    keys = [_norm_line(ln) for ln in lines]
+    if mode == "line":
+        seen = set()
+        for i, k in enumerate(keys):
+            if len(k) >= min_len:
+                if k in seen:
+                    return i
+                seen.add(k)
+        return None
+    sub = [(i, k) for i, k in enumerate(keys) if len(k) >= min_len]
+    count, pairs = {}, set()
+    for j, (i, k) in enumerate(sub):
+        count[k] = count.get(k, 0) + 1
+        if count[k] >= 3:
+            return i
+        if j >= 1:
+            pair = (sub[j - 1][1], k)
+            if pair in pairs and pair[0] != pair[1]:
+                return sub[j - 1][0]
+            pairs.add(pair)
+    return None
+
+
 def _cut_at_first_repeat(text: str, min_len: int = 12) -> str:
     """Cut at the first substantial line that has already appeared verbatim. A
     repeated non-trivial line is the signature of a re-solve loop; normal CoT
     does not repeat a whole line word-for-word."""
-    seen = set()
-    kept = []
-    for ln in text.split("\n"):
-        key = _norm_line(ln)
-        if len(key) >= min_len:
-            if key in seen:
-                break                      # loop onset -> stop here
-            seen.add(key)
-        kept.append(ln)
-    return "\n".join(kept)
+    lines = text.split("\n")
+    i = loop_onset(lines, min_len)         # loop onset -> stop here
+    return "\n".join(lines if i is None else lines[:i])
 
 
 def truncate_trace(text: str) -> str:
@@ -104,11 +136,7 @@ class RepeatLineStopping:
         if len(new_ids) < 12:
             return False
         text = self.tok.decode(new_ids, skip_special_tokens=True)
-        seen = set()
-        for ln in text.split("\n"):
-            key = _norm_line(ln)
-            if len(key) >= self.min_len:
-                if key in seen:
-                    return True             # a full line repeated -> loop
-                seen.add(key)
+        if loop_onset(text.split("\n"), self.min_len) is not None:
+            self.fired = True               # [FIX 2026-12] logged as stop_reason
+            return True
         return False

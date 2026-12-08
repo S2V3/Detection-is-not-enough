@@ -188,6 +188,19 @@ N_SHOTS = 8                          # few-shot strategies show 8 exemplars
 EXEMPLAR_BUDGET = None                # e.g. set to 8 to force parity
 
 
+def exemplar_log(exemplars) -> List[Dict]:
+    """[FIX 2026-12] A compact, stable record of which exemplars a prompt used:
+    the pool/seed id when present plus a short hash of the exemplar question, so
+    two prompts can be compared without storing the exemplar text."""
+    import hashlib
+    out = []
+    for e in exemplars or []:
+        q = str(e.get("question", ""))
+        out.append({"id": e.get("id"),
+                    "qhash": hashlib.sha1(q.encode("utf-8")).hexdigest()[:12]})
+    return out
+
+
 def set_exemplar_budget(k):
     global EXEMPLAR_BUDGET
     EXEMPLAR_BUDGET = k
@@ -417,10 +430,15 @@ def _build_prompt(
     pool_exemplars   : List[Dict],
     cat_info         : Optional[Dict],
     knn_fn           = None,
+    fixed_exemplars  : Optional[List[Dict]] = None,
 ) -> Tuple[str, Dict]:
     """
     Build prompt for strategy sid.
     Returns (prompt_string, generation_kwargs_overrides).
+
+    [FIX 2026-12] gen_kw['_exemplars'] carries the exemplars actually rendered by
+    _dyn(), so generate() can log them. `fixed_exemplars`, when given, replaces
+    retrieval (used only by the probe's optional PINNED mode).
     """
     gen_kw = {}
 
@@ -432,6 +450,10 @@ def _build_prompt(
         near-empty pool early in a run still yields a full, fair prompt)."""
         if EXEMPLAR_BUDGET is not None:
             k = EXEMPLAR_BUDGET
+        if fixed_exemplars is not None:
+            chosen = list(fixed_exemplars)[:k]
+            gen_kw['_exemplars'] = chosen
+            return chosen
         chosen = []
         if knn_fn and pool_exemplars:
             chosen = list(knn_fn(
@@ -444,6 +466,7 @@ def _build_prompt(
                     chosen.append(e)
                     if len(chosen) >= k:
                         break
+        gen_kw['_exemplars'] = chosen[:k]
         return chosen[:k]
 
     # GROUP 1 — PROMPT-BASED
@@ -465,6 +488,13 @@ def _build_prompt(
         #
         # config.FEWSHOT_DYNAMIC = False restores the fixed-seed arm exactly --
         # keep it as the STATIC-RETRIEVAL CONTROL, which is a free ablation.
+        # [FIX 2026-12] DECODING MADE EXPLICIT. This branch never set a
+        # temperature, so generate() fell back to its 0.7 default with
+        # do_sample=True and top_p=0.95: every pass-1 trace and every probe answer
+        # in paper v1 was a SAMPLE, not greedy (several comments said greedy).
+        # config.FEWSHOT_TEMPERATURE keeps 0.7 so paper-v1 runs are reproduced;
+        # set it to 0.0 for greedy decoding.
+        gen_kw['temperature'] = float(getattr(config, "FEWSHOT_TEMPERATURE", 0.7))
         if getattr(config, "FEWSHOT_DYNAMIC", True):
             exs = _dyn(k=EXEMPLAR_BUDGET or N_SHOTS)
         else:
@@ -670,6 +700,7 @@ class ExemplarGenerator:
         return_logprobs      : bool  = False,
         extra_system         : str   = "",
         problem              : str   = "",
+        seed                 : Optional[int] = None,
     ) -> Tuple[List[str], Optional[List]]:
         """
         Run model.generate(). Returns (list_of_decoded_traces, logprobs_or_None).
@@ -708,11 +739,35 @@ class ExemplarGenerator:
             print(f"  [!] prompt hit the {3072}-token truncation limit -- the live "
                   f"question may have been cut. Reduce the exemplar budget.")
 
+        # [FIX 2026-12] SEEDED SAMPLING. Sampled calls used no seed, so no run
+        # could be reproduced. Every sampled call now seeds torch from
+        # (config.DECODE_SEED, problem, temperature, draw number); the draw number
+        # makes repeated draws for the same question differ, deterministically.
+        do_sample = temperature > 0.01
+        if do_sample:
+            if seed is None:
+                import zlib
+                key = (problem, round(float(temperature), 4))
+                self._draws = getattr(self, "_draws", Counter())
+                n_draw = self._draws[key]
+                self._draws[key] += 1
+                seed = zlib.crc32(
+                    f"{getattr(config, 'DECODE_SEED', 0)}|{problem}|{temperature:.4f}|{n_draw}"
+                    .encode("utf-8")) & 0x7FFFFFFF
+            torch.manual_seed(seed)
+            if torch.cuda.is_available():
+                torch.cuda.manual_seed_all(seed)
+        self.last_decoding = {"temperature": float(temperature) if do_sample else 0.0,
+                              "do_sample": bool(do_sample),
+                              "top_p": 0.95 if do_sample else None,
+                              "seed": seed if do_sample else None,
+                              "repetition_penalty": REPETITION_PENALTY}
+
         gen_kwargs = dict(
             max_new_tokens          = max_new_tokens,
             temperature             = max(temperature, 1e-4),
             top_p                   = 0.95,
-            do_sample               = temperature > 0.01,
+            do_sample               = do_sample,
             num_return_sequences    = num_return_sequences,
             pad_token_id            = self.tokenizer.eos_token_id,
             output_scores           = return_logprobs,
@@ -726,10 +781,13 @@ class ExemplarGenerator:
             gen_kwargs["bad_words_ids"] = bad_words
         if num_return_sequences == 1:
             from transformers import StoppingCriteriaList
+            _rl = loopguard.RepeatLineStopping(self.tokenizer, prompt_len)
             gen_kwargs["stopping_criteria"] = StoppingCriteriaList([
                 self._StopOnAnswer(self.tokenizer, prompt_len),
-                loopguard.RepeatLineStopping(self.tokenizer, prompt_len),
+                _rl,
             ])
+        else:
+            _rl = None
         with torch.no_grad():
             try:
                 # stop generating the moment the model starts its own next
@@ -756,6 +814,33 @@ class ExemplarGenerator:
                 self.tokenizer.decode(new_tokens, skip_special_tokens=True)
             ))
 
+        # [FIX 2026-12 / NEW-MODEL] WHY DID GENERATION STOP? Logged per call so a
+        # pilot can tell truncation (cap), a loop-guard cut, a stop marker and a
+        # clean end-of-turn apart. Read by nm_pilot.py; costs nothing.
+        try:
+            _new = sequences[0][prompt_len:]
+            _ids = _new.tolist() if hasattr(_new, "tolist") else list(_new)
+            _pad = getattr(self.tokenizer, "pad_token_id", None)
+            _n_new = sum(1 for _t in _ids if _t != _pad) if _pad is not None else len(_ids)
+            _raw = self.tokenizer.decode(_new, skip_special_tokens=True)
+            if _n_new >= max_new_tokens:
+                _why = "cap"
+            elif _rl is not None and getattr(_rl, "fired", False):
+                _why = "loopguard"
+            elif ANSWER_STOP_RE.search(_raw):
+                _why = "answer"
+            elif any(mk in _raw for mk in STOP_MARKERS):
+                _why = "marker"
+            else:
+                _why = "eos"
+            self.last_stop = {"reason": _why, "new_tokens": _n_new,
+                              "max_new_tokens": int(max_new_tokens),
+                              "prompt_tokens": int(prompt_len),
+                              "cut_chars": max(0, len(_raw.strip()) - len(traces[0])),
+                              "raw_tail": _raw[-300:]}
+        except Exception as _e:              # never break generation for telemetry
+            self.last_stop = {"reason": "unknown", "error": str(_e)[:120]}
+
         logprobs_out = None
         if return_logprobs and scores is not None:
             logprobs_out  = []
@@ -778,6 +863,8 @@ class ExemplarGenerator:
         max_new_tokens   : int  = 512,
         return_logprobs  : bool = True,
         knn_fn           = None,
+        fixed_exemplars  : Optional[List[Dict]] = None,
+        seed             : Optional[int] = None,
     ) -> Dict:
         """
         Generate a reasoning trace for `problem` using `strategy_id`.
@@ -815,7 +902,9 @@ class ExemplarGenerator:
             pool_exemplars,
             category_info,
             knn_fn,
+            fixed_exemplars,
         )
+        used_exemplars = gen_kw.pop('_exemplars', None)
 
         temperature          = gen_kw.get('temperature', 0.7)
         num_return_sequences = gen_kw.get('num_return_sequences', 1)
@@ -827,6 +916,7 @@ class ExemplarGenerator:
             num_return_sequences = num_return_sequences,
             return_logprobs      = return_logprobs and (num_return_sequences == 1),
             problem              = problem,      # [AUDIT D2] integrity check
+            seed                 = seed,
         )
 
         # Self-consistency: majority vote
@@ -860,4 +950,9 @@ class ExemplarGenerator:
                                if self.tokenizer else len(best_trace.split())),
             'candidates'    : traces if num_return_sequences > 1 else [],
             'token_logprobs': logprobs,
+            # [FIX 2026-12] provenance: what the prompt contained, how it was decoded
+            'exemplars'     : exemplar_log(used_exemplars) if used_exemplars is not None else None,
+            'decoding'      : dict(getattr(self, 'last_decoding', {}) or {}),
+            # [FIX 2026-12 / NEW-MODEL] why generation stopped (cap / loopguard / answer / eos)
+            'stop'          : dict(getattr(self, 'last_stop', {}) or {}),
         }

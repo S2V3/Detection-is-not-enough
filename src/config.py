@@ -401,7 +401,9 @@ TYPED_PREFILL_ENABLED = True         # revert: False
 # is kept. Generic has no diagnosis and therefore no test.
 # [AUDIT D59] TURNED OFF. The test identifies bad candidates correctly and then
 # replaces them with WORSE ones, because the resample is drawn at temperature 0.7
-# while the original was greedy. Measured on 1,068 retries:
+# while the original was greedy. [FIX 2026-12: that premise is only true for
+# RETRIES, which run at temperature 0. Pass-1 (strategy 2) was itself sampled at
+# 0.7 / top_p 0.95 -- see FEWSHOT_TEMPERATURE below.] Measured on 1,068 retries:
 #
 #     type   resampled   recovery if resampled   if not
 #     WP           110            19.1%           18.1%
@@ -414,7 +416,7 @@ TYPED_PREFILL_ENABLED = True         # revert: False
 #
 # Every type except TR (n=4) and WP (neutral) does worse after resampling. The
 # acceptance test is a good detector and a bad selector: passing it is only weakly
-# correlated with being correct, so trading a greedy candidate for a stochastic
+# correlated with being correct, so trading a greedy RETRY for a stochastic
 # one that happens to pass loses more than it gains. It also cost 272 extra
 # generations (+10% over generic).
 #
@@ -633,3 +635,18 @@ UNCHANGED_MAX_RESAMPLES = 1
 # already lives and where no parser is looking.
 RETRY_LAYERED_ORDER = True           # revert: False (most-relevant-last)
 RETRY_NAME_FAILURE_MODE = True       # prepend "a previous attempt ..." to the instruction
+
+
+# =============================================================================
+# [FIX 2026-12] DECODING, MADE EXPLICIT AND REPRODUCIBLE
+# =============================================================================
+# Pass-1 and every metamorphic probe go through strategy 2 (few_shot). Before
+# this fix that strategy set no temperature, so generation fell back to 0.7 with
+# do_sample=True and top_p=0.95, unseeded. Paper v1 was produced that way.
+#   FEWSHOT_TEMPERATURE = 0.7  reproduces paper v1's decoding (now seeded)
+#   FEWSHOT_TEMPERATURE = 0.0  greedy pass-1 and greedy probe answers
+# Retries (typed / generic) are unchanged: temperature 0, i.e. greedy.
+FEWSHOT_TEMPERATURE = 0.7
+# Every sampled call seeds torch from (DECODE_SEED, question, temperature, draw).
+# Change it to get an independent replicate of a run.
+DECODE_SEED = 0

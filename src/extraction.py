@@ -186,6 +186,70 @@ def extract_gold_checkpoint_terms(gold_solution: str) -> list:
 # Measured effect: equations 2282 -> 2939 (1.29x), zero-equation traces
 # 22.3% -> 17.6%, mean V 0.542 -> 0.600, GOOD pool 133 -> 150 (+12.8%).
 
+# ============================================================================
+# 2z. CHAT-MODEL TRACE NORMALISATION   [FIX 2026-12 / NEW-MODEL]
+# ============================================================================
+# Qwen3.5 (and most 2025-26 chat models) write their working in Markdown + LaTeX:
+#     "$48 \div 2 = 24$", "$75 \times \frac{1}{3} = 25$", "$\$1{,}600$",
+#     "\boxed{72}", "<think>...</think>"
+# Llama-2 wrote plain ASCII. The extractors below were written for ASCII, so on
+# the 26 Sep Qwen archive 41/250 traces parsed ZERO equations and only 34% were
+# testable by the probe (Llama-2: 66%). latex_to_plain() folds that notation to
+# the ASCII the extractors already understand. Representation only -- it never
+# changes a value -- and it is the identity on plain-ASCII (Llama-2) traces.
+
+import os as _os
+# FADE_LATEX_FOLD=0 restores the exact pre-2026-12 equation parser. Measured on
+# the Llama-2 stores: 5 of ~6,500 traces contain LaTeX and gain 1-3 (true)
+# equations with folding on; every Llama-2 final answer is unchanged.
+LATEX_FOLD = _os.environ.get("FADE_LATEX_FOLD", "1") != "0"
+
+_RE_THINK_BLOCK = re.compile(r"<think>.*?</think>", re.S)
+_RE_FRAC = re.compile(r"\\[dt]?frac\s*\{([^{}]*)\}\s*\{([^{}]*)\}")
+_RE_WRAP = re.compile(r"\\(?:text|textbf|mathbf|mathrm|textit|mbox|operatorname|boxed)\s*\{([^{}]*)\}")
+_LATEX_SIMPLE = [                       # longest names first ('\\leq' before '\\le')
+    ("\\rightarrow", "->"), ("\\leq", "<="), ("\\geq", ">="), ("\\to ", "-> "),
+    ("\\times", "*"), ("\\cdot", "*"), ("\\div", "/"), ("\\$", "$"), ("\\%", "%"),
+    ("{,}", ","), ("\\left", ""), ("\\right", ""), ("\\,", " "), ("\\;", " "),
+    ("\\!", ""), ("\\quad", " "), ("\\qquad", " "), ("\\approx", "~"),
+    ("\\[", " "), ("\\]", " "), ("\\(", " "), ("\\)", " "), ("\\neq", "!="),
+    ("\\le", "<="), ("\\ge", ">="), ("\\%", "%"),
+]
+
+
+def strip_think(trace: str) -> str:
+    """Drop reasoning-mode blocks. Thinking is OFF for every run, but a leaked
+    '<think>' must never be graded: keep only what follows the last '</think>',
+    and drop an unclosed '<think>' header."""
+    if not trace or "think>" not in trace:
+        return trace
+    t = _RE_THINK_BLOCK.sub("", trace)
+    if "</think>" in t:
+        t = t.rsplit("</think>", 1)[1]
+    return t.replace("<think>", "")
+
+
+def latex_to_plain(text: str) -> str:
+    """Fold Markdown/LaTeX maths to plain ASCII (see the section note)."""
+    if not text:
+        return text
+    s = strip_think(text)
+    if "\\" not in s and "{,}" not in s and "$$" not in s:
+        return s                                 # plain text: untouched
+    s = s.replace("$$", " ")
+    prev = None
+    while prev != s:                             # innermost first, so nesting folds
+        prev = s
+        s = _RE_FRAC.sub(r"(\1/\2)", s)
+        s = _RE_WRAP.sub(r"\1", s)
+    for a, b in _LATEX_SIMPLE:
+        s = s.replace(a, b)
+    # inline-math delimiters: a '$' directly touching a digit/operator boundary is
+    # a delimiter, but '$12' is currency. Both are dropped downstream as currency,
+    # so the only thing to fix here is '$...$' around a whole equation line.
+    return s
+
+
 _CURRENCY = "$£€₹¥"
 _PER_UNIT = re.compile(r"/\s*[a-zA-Z]+")        # "$12/hour" -> "12" (a unit, not a division)
 # Tolerate the space chat models insert after a thousands comma ("70, 000"):
@@ -405,6 +469,8 @@ def extract_equations(text: str) -> list[Equation]:
     previous implementation -- arithmetic embedded mid-sentence.
     """
     eqs: list[Equation] = []
+    if LATEX_FOLD:                       # [FIX 2026-12] identity on ASCII traces
+        text = latex_to_plain(text)
     for line in text.splitlines():
         if "=" not in line:
             continue
@@ -572,6 +638,32 @@ RE_HASH = re.compile(rf"#{{3,}}\s*(\$?\s*{NUM})")   # models sometimes write "##
 RE_BOXED = re.compile(rf"\\boxed\{{\s*({NUM})\s*\}}")
 RE_ANSWER_IS = re.compile(
     rf"(?:the\s+)?answer\s*(?:is|must be|=|:)\s*:?\s*(\$?\s*{NUM})", re.IGNORECASE)
+# [FIX 2026-12] '#### N' as a LINE OF ITS OWN. Markdown models also write
+# '#### 2. Dale buys...' as a level-4 HEADING; the old search() took the first
+# '#### <number>' anywhere, so a heading numbered 2 became the answer 2.
+# Same capture as RE_HASH (its '\$?' binds only to the comma-grouped branch of NUM,
+# so '#### $41.00' is skipped exactly as before -- the Llama-2 symbolic-repair
+# traces depend on that; '#### $18' then falls to the last-line rule, which reads 18).
+RE_HASH_LINE = re.compile(rf"^[ \t]*#{{3,}}[ \t]*(\$?\s*{NUM})[ \t]*\.?[ \t]*$", re.M)
+RE_HASH_HEADING = re.compile(rf"#{{3,}}[ \t]*\$?[ \t]*(?:{NUM})[.):][ \t]*[A-Za-z*_]")
+# '\boxed{...}' with anything inside: '\boxed{\$18}', '\boxed{1{,}200}', '\boxed{\frac{3}{4}}'
+RE_BOXED_ANY = re.compile(r"\\boxed\s*\{((?:[^{}]|\{[^{}]*\})*)\}")
+RE_FINAL_ANSWER = re.compile(
+    rf"final\s+answer\s*(?:is|:|=)?\s*\**\s*:?\s*\**\s*(\$?\s*{NUM})", re.IGNORECASE)
+
+
+def _value_of_fragment(frag: str) -> Optional[float]:
+    """A single value from a short answer fragment such as '\\$1{,}200',
+    '\\frac{3}{4}', '18 dollars'. None if it holds no number."""
+    plain = latex_to_plain(frag).replace("$", "").strip()
+    try:
+        if re.fullmatch(r"\(?\s*-?\d+(?:\.\d+)?\s*/\s*\d+(?:\.\d+)?\s*\)?", plain):
+            a, b = plain.strip("() ").split("/")
+            return float(a) / float(b) if float(b) else None
+    except ValueError:
+        pass
+    m = RE_NUMBER.search(plain)
+    return to_float(m.group(0)) if m else None
 
 
 def _last_value_in_line(line: str) -> Optional[float]:
@@ -611,10 +703,34 @@ def extract_final_answer(trace: str) -> Optional[float]:
     """THE answer ladder. [AUDIT D9] generation.py used to carry a second, weaker
     copy of this, and because _ensure_hash_line stamped ITS result as '#### N'
     (on 87.9% of traces) the weaker ladder silently overrode this one. There is
-    now exactly one ladder and generation.py imports it."""
-    m = RE_HASH.search(trace)
-    if m:
-        return to_float(m.group(1).replace("$", ""))
+    now exactly one ladder and generation.py imports it.
+
+    [FIX 2026-12 / NEW-MODEL] Hardened for Markdown/LaTeX chat traces, in an
+    order that leaves every plain-ASCII (Llama-2) trace's answer unchanged:
+      0. drop '<think>' blocks;
+      1. the first '#### N' that is a line of its own;
+      2. '\\boxed{...}' with LaTeX inside (last one);
+      3. the old '#### N' search, skipping Markdown headings ('#### 2. Dale');
+      4. 'final answer: N', then 'the answer is N' (last);
+      5. the last value on the last line that has one."""
+    trace = strip_think(trace or "")
+    hl = RE_HASH_LINE.search(trace)          # the FIRST, as before: a symbolic-repair
+    if hl:                                   # note appends a second '#### N' after it
+        return to_float(hl.group(1).replace("$", "").replace(" ", ""))
+    boxed = RE_BOXED_ANY.findall(trace)
+    for frag in reversed(boxed):
+        v = _value_of_fragment(frag)
+        if v is not None:
+            return v
+    for m in RE_HASH.finditer(trace):
+        if not RE_HASH_HEADING.match(trace, m.start()):
+            return to_float(m.group(1).replace("$", "").replace(" ", ""))
+    fa = None
+    for m in RE_FINAL_ANSWER.finditer(latex_to_plain(trace)):
+        fa = m
+    if fa:
+        return to_float(fa.group(1).replace("$", "").replace(" ", ""))
+    trace = latex_to_plain(trace) if "\\" in trace else trace
     m = RE_BOXED.search(trace)
     if m:
         return to_float(m.group(1))

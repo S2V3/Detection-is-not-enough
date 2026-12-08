@@ -41,15 +41,16 @@ from extraction import extract_final_answer
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--model", required=True)
+    ap.add_argument("--model", default=None, help="preset (qwen35-4b) or HF id; nm_patch fills it")
     ap.add_argument("--n", type=int, default=12)
-    ap.add_argument("--max-new-tokens", type=int, default=400)
+    ap.add_argument("--max-new-tokens", type=int, default=1024)   # [FIX 2026-12] the cap must not bind
     ap.add_argument("--seed-pool", type=int, default=2000)
     ap.add_argument("--secret-name", default="HF_TOKEN")
     ap.add_argument("--out", default=None)
     a = ap.parse_args()
 
-    K.MODEL_ID = a.model
+    if a.model:
+        K.MODEL_ID = a.model
     G.set_exemplar_budget(8)
     token = K.resolve_hf_token(a.secret_name)
     K.verify_identity_and_access(token)
@@ -104,7 +105,7 @@ def main():
     secs = [r["sec"] for r in rows[1:]] or [rows[0]["sec"]]      # first call warms up
     toks = sorted(r["tokens"] for r in rows)
     summ = {
-        "model": a.model, "dtype": os.environ.get("FADE_DTYPE", "fp16"),
+        "model": K.MODEL_ID, "dtype": os.environ.get("FADE_DTYPE", "fp16"),
         "n": n, "accuracy": sum(r["correct"] for r in rows) / n,
         "parse_rate": sum(r["answer"] is not None for r in rows) / n,
         "empty_rate": sum(r["empty"] or r["bang"] for r in rows) / n,

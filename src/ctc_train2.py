@@ -48,6 +48,12 @@ from the config search (linear head alone); the SHIPPED model reports detect AUR
 0.756 and type accuracy 0.627 (majority 0.216, lift +0.411). Trust what fit()
 prints over this docstring.
 
+[FIX 2026-12] Fold assignment is now STABLE (question index, not hash()). The
+pass-1 numbers in this docstring (0.776) came from randomised folds; with the
+stable folds the shipped configuration gives pass-1 AUROC 0.782, and across
+random fold assignments it ranges 0.777-0.787. fit() now writes auroc_pass1 and
+auroc_retry into ctc2_report.json, so quote those, not this docstring.
+
 Everything reported from here uses GroupKFold. It is the only split that answers
 the question CTC will actually face: an unseen problem.
 
@@ -104,6 +110,17 @@ from collections import Counter
 from pathlib import Path
 
 import numpy as np
+
+N_FOLDS = 5
+
+
+def stable_question_groups(questions):
+    """One integer group id per DISTINCT question, assigned in sorted order, so
+    the same data always produces the same GroupKFold folds in every process.
+    (Never use the built-in hash() for this: it is salted per process.)"""
+    ids = {q: i for i, q in enumerate(sorted(set(questions)))}
+    return np.array([ids[q] for q in questions])
+
 
 warnings.filterwarnings("ignore")
 
@@ -166,8 +183,13 @@ class CTC2:
         # [AUDIT D64] group by QUESTION. A question contributes both its pass-1 and
         # its retry trace; splitting on traces puts them in different folds and the
         # model looks the question up instead of reading the trace.
-        groups = np.array([hash(q) % 10**9 for q, _ in rows])
-        cv = GroupKFold(5)
+        # [FIX 2026-12] STABLE GROUP IDS. This used to be `hash(q) % 10**9`, but
+        # Python randomises str hashes per process (PYTHONHASHSEED), so GroupKFold
+        # built DIFFERENT folds on every run and the out-of-fold numbers drifted
+        # (pass-1 AUROC 0.777-0.787 over 9 runs; 0.776 and 0.781 were both draws).
+        # Grouping is still by question; only the fold assignment is now fixed.
+        groups = stable_question_groups([q for q, _ in rows])
+        cv = GroupKFold(N_FOLDS)
 
         LIN = lambda: LogisticRegression(max_iter=4000, class_weight="balanced")
         pl = cross_val_predict(LIN(), Xs, y, cv=cv, groups=groups,
@@ -178,7 +200,17 @@ class CTC2:
         det = {"auroc": float(roc_auc_score(y, blend)),
                "auroc_linear": float(roc_auc_score(y, pl)),
                "auroc_tree": float(roc_auc_score(y, pg)),
-               "base_wrong_rate": float(y.mean())}
+               "base_wrong_rate": float(y.mean()),
+               "cv": {"folds": N_FOLDS, "grouping": "question index (stable)"}}
+        # [FIX 2026-12] Record the per-phase slices, so the paper's pass-1 number
+        # comes from the shipped report instead of a docstring.
+        if phases is not None:
+            ph = np.array([str(p) for p in phases])
+            for name in ("pass1", "retry"):
+                mk = ph == name
+                if mk.sum() and 0 < y[mk].sum() < mk.sum():
+                    det[f"auroc_{name}"] = float(roc_auc_score(y[mk], blend[mk]))
+                    det[f"n_{name}"] = int(mk.sum())
 
         # [AUDIT D77] CALIBRATION FOR ONLINE USE. Stage 2 and stage 3 decide
         # per question, the moment the trace exists -- there is no distribution
@@ -235,6 +267,10 @@ class CTC2:
             print(f"    linear on text+hand   AUROC {det['auroc_linear']:.3f}")
             print(f"    trees on hand         AUROC {det['auroc_tree']:.3f}")
             print(f"    ENSEMBLE              AUROC {det['auroc']:.3f}")
+            for name in ("pass1", "retry"):
+                if f"auroc_{name}" in det:
+                    print(f"      {name:<6} slice (n={det[f'n_{name}']})   AUROC "
+                          f"{det[f'auroc_{name}']:.3f}")
             if det["auroc"] < 0.70:
                 print("    !! below 0.70 -- usable for RANKING, not as a hard gate.")
             print(f"\n    calibration for ONLINE use "

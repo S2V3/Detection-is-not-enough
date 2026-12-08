@@ -59,6 +59,89 @@ _PATCHED = False
 # sets none). Recorded so the paper can state the decoding rule exactly.
 TOP_K_NORMALISED = 50
 
+# ---------------------------------------------------------------------------
+# [FIX 2026-12 / NEW-MODEL] MODEL PRESETS. The main model is Qwen3.5-4B (Apache-2.0,
+# ungated: no Hugging Face permission request needed). Qwen3.5-9B is the larger
+# option; in fp16 it is ~19 GB of weights, more than one 16 GB T4, so it runs
+# either over BOTH T4s (device_map='auto') or in 4-bit on one (FADE_QUANT=4bit).
+# Pass a preset name or any HF id to --model; FADE_MODEL sets the default.
+# ---------------------------------------------------------------------------
+MODEL_PRESETS = {
+    "qwen35-4b": {"id": "Qwen/Qwen3.5-4B", "device_map": "single", "quant": "none"},
+    "qwen35-9b": {"id": "Qwen/Qwen3.5-9B", "device_map": "auto", "quant": "none"},
+    "qwen35-9b-4bit": {"id": "Qwen/Qwen3.5-9B", "device_map": "single", "quant": "4bit"},
+    "llama2-7b-chat": {"id": "meta-llama/Llama-2-7b-chat-hf", "device_map": "auto", "quant": "none"},
+}
+DEFAULT_MODEL = os.environ.get("FADE_MODEL", "qwen35-4b")
+
+
+_ACTIVE: dict = {}          # the preset chosen on the command line (main / nm_pilot)
+
+
+def activate(name: str | None) -> str:
+    """Resolve a preset or id, remember its settings, set K.MODEL_ID. -> HF id."""
+    hf_id, preset = resolve_model(name)
+    _ACTIVE.clear()
+    _ACTIVE.update(preset, id=hf_id)
+    K.MODEL_ID = hf_id
+    return hf_id
+
+
+def resolve_model(name: str | None) -> tuple[str, dict]:
+    """preset name or HF id -> (hf_id, settings). Env vars override presets:
+    FADE_QUANT=none|4bit|8bit, FADE_DEVICE_MAP=single|auto."""
+    name = name or DEFAULT_MODEL
+    preset = dict(MODEL_PRESETS.get(name.lower(), {}))
+    hf_id = preset.pop("id", name)
+    if not preset:                                   # a raw HF id
+        big = any(t in hf_id.lower() for t in ("-7b", "-8b", "-9b", "-13b", "-14b"))
+        preset = {"device_map": "auto" if big else "single", "quant": "none"}
+    preset["quant"] = os.environ.get("FADE_QUANT", preset["quant"]).lower()
+    preset["device_map"] = os.environ.get("FADE_DEVICE_MAP", preset["device_map"]).lower()
+    return hf_id, preset
+
+
+# Decoding for NON-Llama-2 models. generation.py's REPETITION_PENALTY (1.15) was
+# tuned on Llama-2 base/chat to stop greedy loops. Qwen's model card asks for
+# repetition_penalty=1.0, and a multiplicative penalty on every token already in
+# the context taxes exactly what arithmetic re-uses -- digits and operators. The
+# pilot runs both values side by side (one per T4) and reports which to keep;
+# FADE_REPETITION_PENALTY sets it for every other script.
+REPETITION_PENALTY = os.environ.get("FADE_REPETITION_PENALTY")   # None -> keep 1.15
+# Loop detection: 'block' for chat models (see loopguard.MODE).
+LOOPGUARD_MODE = os.environ.get("FADE_LOOPGUARD", "block")
+# Default test set for non-Llama-2 models (Llama-2 keeps GSM8K test).
+DEFAULT_TEST_DATASET = "gsm8k_platinum"
+
+
+def _settings() -> dict:
+    preset = dict(_ACTIVE) if _ACTIVE.get("id") == K.MODEL_ID else resolve_model(K.MODEL_ID)[1]
+    preset.pop("id", None)
+    return {"model": K.MODEL_ID, **preset,
+            "dtype": os.environ.get("FADE_DTYPE", "fp16"),
+            "repetition_penalty": float(G.REPETITION_PENALTY),
+            "loopguard": __import__("loopguard").MODE,
+            "test_dataset": _test_dataset()}
+
+
+def _test_dataset() -> str:
+    d = os.environ.get("FADE_TEST_DATASET")
+    if d:
+        return d.strip().lower()
+    return "gsm8k" if is_legacy_llama2(K.MODEL_ID) else DEFAULT_TEST_DATASET
+
+
+def apply_decoding_settings() -> None:
+    """Non-Llama-2 only: repetition penalty and loop-guard mode."""
+    import loopguard
+    if is_legacy_llama2(K.MODEL_ID):
+        return
+    if REPETITION_PENALTY is not None:
+        G.REPETITION_PENALTY = float(REPETITION_PENALTY)
+    loopguard.MODE = LOOPGUARD_MODE
+    print(f"  [NM-3] decoding: repetition_penalty={G.REPETITION_PENALTY} | "
+          f"loopguard={loopguard.MODE}")
+
 
 def is_legacy_llama2(model_id: str) -> bool:
     return "llama-2" in (model_id or "").lower()
@@ -116,6 +199,12 @@ def load_model(token):
     if is_legacy_llama2(K.MODEL_ID):
         return _ORIG_LOAD_MODEL(token)
     raise_prompt_limit()
+    apply_decoding_settings()
+    if _ACTIVE.get("id") == K.MODEL_ID:
+        hf_id, preset = K.MODEL_ID, dict(_ACTIVE)
+    else:
+        hf_id, preset = resolve_model(K.MODEL_ID)
+    K.MODEL_ID = hf_id
     import time
     import torch
     import transformers
@@ -143,12 +232,26 @@ def load_model(token):
         tok.pad_token = tok.eos_token
     _wrap_chat_template(tok)
 
-    # one GPU is enough for a 4B model in fp16; fp32 needs both T4s
+    # one GPU is enough for a 4B model in fp16; fp32 or a 9B model needs both T4s
     n_gpu = torch.cuda.device_count()
-    device_map = {"": 0} if (dt_name != "fp32" and n_gpu >= 1) else "auto"
+    single = preset["device_map"] == "single" and dt_name != "fp32" and n_gpu >= 1
+    device_map = {"": 0} if single else "auto"
     kw = dict(token=token, device_map=device_map)
+    if preset["quant"] in ("4bit", "8bit"):
+        from transformers import BitsAndBytesConfig     # pip install bitsandbytes
+        kw["quantization_config"] = (
+            BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type="nf4",
+                               bnb_4bit_compute_dtype=dtype, bnb_4bit_use_double_quant=True)
+            if preset["quant"] == "4bit" else BitsAndBytesConfig(load_in_8bit=True))
+        kw["device_map"] = {"": 0}
+    print(f"  placement: device_map={kw['device_map']} | quant={preset['quant']} | GPUs={n_gpu}")
     model = None
-    for cls_name in ("AutoModelForCausalLM", "AutoModelForImageTextToText"):
+    # Qwen3.5 checkpoints are vision-language; AutoModelForCausalLM loads the text
+    # model only (less memory). The multimodal classes are fallbacks.
+    for cls_name in ("AutoModelForCausalLM", "AutoModelForMultimodalLM",
+                     "AutoModelForImageTextToText"):
+        if not hasattr(transformers, cls_name):
+            continue
         try:
             cls = getattr(transformers, cls_name)
             try:
@@ -181,11 +284,11 @@ def load_model(token):
 
 
 def _load_split(split, n_needed=None):
-    ds = os.environ.get("FADE_TEST_DATASET", "gsm8k").strip().lower()
+    ds = _test_dataset()
     if split == "test" and ds not in ("", "gsm8k"):
         import nm_data
         print(f"\nLoading {ds} as the TEST split (nm_patch; train stays GSM8K)")
-        return nm_data.load_symbolic(ds, n_needed)
+        return nm_data.load_test(ds, n_needed)          # [FIX 2026-12] Platinum / Plus / Symbolic
     return _ORIG_LOAD_SPLIT(split, n_needed)
 
 
@@ -232,7 +335,7 @@ def apply():
     K.retry_once = retry_once
     _PATCHED = True
     print(f"  [nm_patch] active | FADE_DTYPE={os.environ.get('FADE_DTYPE', 'fp16')} "
-          f"| FADE_TEST_DATASET={os.environ.get('FADE_TEST_DATASET', 'gsm8k')}")
+          f"| FADE_TEST_DATASET={_test_dataset()} | FADE_MODEL default={DEFAULT_MODEL}")
 
 
 def record_provenance(store_dir, **extra):
@@ -246,7 +349,8 @@ def record_provenance(store_dir, **extra):
         except Exception:
             blob = {}
     entry = {"model": K.MODEL_ID, "dtype": os.environ.get("FADE_DTYPE", "fp16"),
-             "test_dataset": os.environ.get("FADE_TEST_DATASET", "gsm8k"),
+             "test_dataset": _test_dataset(),
+             "settings": _settings(),
              "top_k_normalised": TOP_K_NORMALISED,
              "chat_mode": bool(G.CHAT_MODE), "enable_thinking": False}
     try:
@@ -261,6 +365,11 @@ def record_provenance(store_dir, **extra):
     p.write_text(json.dumps(blob, indent=2))
 
 
+# scripts whose argparse accepts --model
+_TAKES_MODEL = {"kaggle_run.py", "run_ctc_validate.py", "run_mpv.py", "run_baselines.py",
+                "nm_smoke.py", "nm_pilot.py"}
+
+
 def _store_arg(argv):
     for flag in ("--store-dir", "--store"):
         if flag in argv:
@@ -271,6 +380,9 @@ def _store_arg(argv):
 
 
 def main():
+    # scripts that `import nm_patch` must get THIS module (with its active preset),
+    # not a second copy loaded from disk
+    sys.modules.setdefault("nm_patch", sys.modules[__name__])
     if len(sys.argv) < 2:
         raise SystemExit("usage: python nm_patch.py <script.py> [args...]")
     script = sys.argv[1]
@@ -281,7 +393,11 @@ def main():
         path = REPO_DIR / path
     store = _store_arg(args)
     if "--model" in args:
-        K.MODEL_ID = args[args.index("--model") + 1]
+        i = args.index("--model")
+        args[i + 1] = activate(args[i + 1])       # scripts see the HF id, not the preset
+    else:                                         # [FIX 2026-12] default: Qwen3.5-4B
+        activate(None)
+        args += ["--model", K.MODEL_ID] if path.name in _TAKES_MODEL else []
     if store:
         try:
             record_provenance(store, script=path.name, argv=args)

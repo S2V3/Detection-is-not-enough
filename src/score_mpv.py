@@ -18,6 +18,19 @@ and, for detection:
 
 Nothing here influences generation.  Run it after run_mpv.py.
 
+[FIX 2026-12] Changes, all in REPORTING (no policy changed):
+  * SUPPORT is defined the paper's way -- at least one probe ANSWER matches the
+    trace program's prediction (mpv.verdict). The old table used
+    detection_score < 1, which also counted structure-only matches; that number
+    is still written, as support_precision_legacy, for comparison.
+  * computed, not hard-coded: detector flag rate by true failure type (replaces
+    the "12%/28%" string), the model's accuracy on Q' (via ctc.perturbed_gold,
+    SCORING ONLY), and the test type-head accuracy.
+  * --exemplar-mode picks which probe answers to score when run_mpv.py was run
+    with --exemplar-mode both; records without the field count as "natural".
+  * mpv_per_question.jsonl now also carries true_type, flagged and verdict, so
+    check_paper_numbers.py can recompute the by-type tables without gold.
+
 USAGE
     python score_mpv.py --store stores/store_ctctest_audit2_a1 --split test
 """
@@ -34,6 +47,7 @@ if str(REPO_DIR) not in sys.path:
     sys.path.insert(0, str(REPO_DIR))
 
 import mpv
+import ctc as CTC
 import selector as SEL
 from stats import mcnemar, wilson_ci
 from extraction import extract_final_answer
@@ -63,6 +77,9 @@ def main():
                     help="ctc2.joblib. REQUIRED for a fair baseline: selector.symbolic's "
                          "published 29.0%% result uses a detector tier, and omitting it "
                          "handicaps the baseline MPV is being compared against.")
+    ap.add_argument("--exemplar-mode", default="natural",
+                    choices=["natural", "pinned"],
+                    help="which probe answers to score (see run_mpv.py --exemplar-mode)")
     ap.add_argument("--gold-jsonl", default=None,
                     help="offline gold: rows {question, answer(annotated), gold_answer}; "
                          "default loads the GSM8K split from HF")
@@ -99,7 +116,10 @@ def main():
         for ln in open(ppath):
             if not ln.strip():
                 continue
-            d = json.loads(ln); n_raw += 1
+            d = json.loads(ln)
+            if d.get("exemplar_mode", "natural") != a.exemplar_mode:
+                continue
+            n_raw += 1
             if d.get("model_answer") is None:
                 n_noans += 1
                 continue
@@ -130,9 +150,14 @@ def main():
     arms = {k: {} for k in ("pass1", "replace", "replace_mpv_veto", "select_symbolic",
                             "select_mpv", "select_mpv_backsub")}
     veto = Counter()
+    retried = set()
     reasons = Counter(); backsub_wins = Counter(); n_backsub = 0
-    det = []          # (id, mpv_score or None, p_wrong, wrong?, true type)
+    det = []          # (id, mpv_score or None, p_wrong, wrong?, true type, verdict)
     per_q = []
+    flag_by_type = defaultdict(lambda: [0, 0])      # true type -> [flagged, n]
+    typehead = {"flagged": [0, 0], "unflagged": [0, 0]}
+    qprime = Counter()                               # model accuracy on Q'
+    qp_orig = [0, 0]                                 # pass-1 accuracy, same questions
 
     for r in rows:
         q = r["question"]; g = gold.get(q)
@@ -149,6 +174,8 @@ def main():
         pr = [probes[qid][k] for k in sorted(probes.get(qid, {}))]
 
         arms["pass1"][qid] = c1
+        if cr is not None:
+            retried.add(qid)
         arms["replace"][qid] = cr if cr is not None else c1
 
         # ---- MPV as a VETO on the flag ------------------------------------
@@ -193,10 +220,30 @@ def main():
 
         # detection on the pass-1 trace
         ms = mpv.detection_score(q, r["trace"], a1, pr) if pr else None
-        det.append((qid, ms, r.get("p_wrong"), 0 if c1 else 1, str(true_type(q, r["trace"], g))))
+        vd = mpv.verdict(q, r["trace"], a1, pr) if pr else None
+        tt = str(true_type(q, r["trace"], g))
+        det.append((qid, ms, r.get("p_wrong"), 0 if c1 else 1, tt, vd))
+        # [FIX 2026-12] computed diagnostics (scoring only; gold is open here)
+        flag_by_type[tt][1] += 1
+        flag_by_type[tt][0] += bool(r.get("flagged"))
+        if tt != "CORRECT" and r.get("predicted_type"):
+            th = typehead["flagged" if r.get("flagged") else "unflagged"]
+            th[1] += 1; th[0] += (r["predicted_type"] == tt)
+        if pr:
+            qp_orig[1] += 1; qp_orig[0] += bool(c1)
+        for pb in pr:
+            pg = CTC.perturbed_gold(g["answer"], pb.target_value, pb.new_value)
+            if pg is None or pb.model_answer is None:
+                qprime["no_gold"] += 1
+                continue
+            qprime["n"] += 1
+            qprime["right"] += bool(mpv._close(pb.model_answer, pg))
         per_q.append({"id": qid, "pass1": c1, "retry": cr, "select": cb,
                       "reason": why_b, "n_probes": len(pr),
-                      "chosen": scores[i_b].origin if scores else "pass1"})
+                      "chosen": scores[i_b].origin if scores else "pass1",
+                      "true_type": tt, "flagged": bool(r.get("flagged")),
+                      "predicted_type": r.get("predicted_type"),
+                      "verdict": vd})
 
     n = len(arms["pass1"])
     print(f"\n  paired on {n} questions\n")
@@ -221,8 +268,18 @@ def main():
                    "kept_pass1_wrong": veto[("kept", False)]}
     _tp = veto[("kept", False)]; _fp = veto[("kept", True)]
     if _tp + _fp:
+        # [FIX 2026-12] compare with the break-even computed from THIS run's
+        # repair/damage rates, not with numbers typed in from an earlier run.
+        _flag = [(arms["pass1"][i], arms["replace"][i]) for i in arms["pass1"]
+                 if i in retried]
+        _w = [c for p_, c in _flag if not p_]; _c = [c for p_, c in _flag if p_]
+        _R = sum(_w) / max(len(_w), 1); _D = sum(1 for c in _c if not c) / max(len(_c), 1)
+        _pistar = _D / (_R + _D) if (_R + _D) else float("nan")
         print(f"  precision after veto: {_tp}/{_tp+_fp} = {_tp/(_tp+_fp):.1%}"
-              f"   (break-even 85.9%; stage 3 shipped 87.6%)")
+              f"   (precision before {len(_w)/max(len(_flag),1):.1%};"
+              f" R {_R:.1%}, D {_D:.1%}, break-even {_pistar:.1%})")
+        rep["veto"]["break_even"] = {"R": _R, "D": _D, "pi_star": _pistar,
+                                     "precision_before": len(_w) / max(len(_flag), 1)}
         rep["veto"]["precision_after"] = _tp / (_tp + _fp)
     print(f"\n  selection reasons: {dict(reasons)}")
     print(f"  back-substituted candidate chosen {n_backsub} times: "
@@ -235,52 +292,106 @@ def main():
     # reflects what the signal actually provides is: among pass-1 traces whose
     # program predicted at least one probe answer, what fraction are correct --
     # against the base rate.
+    # [FIX 2026-12] answer-only support (the paper's definition) ...
     sup = Counter()
-    for qid, ms, pw, y, t in det:
-        if ms is None:
+    for qid, ms, pw, y, t, vd in det:
+        if vd is None:
             continue
-        sup[(ms < 1.0, y == 0)] += 1       # (supported?, correct?)
+        sup[(vd == "support", y == 0)] += 1       # (supported?, correct?)
     n_sup = sup[(True, True)] + sup[(True, False)]
     n_ref = sup[(False, True)] + sup[(False, False)]
     base = (sup[(True, True)] + sup[(False, True)]) / max(n_sup + n_ref, 1)
-    print(f"\n  SUPPORT PRECISION on pass-1 traces")
-    print(f"    supported (>=1 probe agreed)  {sup[(True, True)]:>4}/{n_sup:<4} correct = "
+    print(f"\n  SUPPORT PRECISION on pass-1 traces  (support = a probe ANSWER matched)")
+    print(f"    supported                     {sup[(True, True)]:>4}/{n_sup:<4} correct = "
           f"{sup[(True, True)]/max(n_sup,1):.1%}")
-    print(f"    refuted   (no probe agreed)   {sup[(False, True)]:>4}/{n_ref:<4} correct = "
+    print(f"    refuted                       {sup[(False, True)]:>4}/{n_ref:<4} correct = "
           f"{sup[(False, True)]/max(n_ref,1):.1%}")
     print(f"    base rate among testable                    = {base:.1%}"
           f"   -> lift {sup[(True, True)]/max(n_sup,1)/max(base,1e-9):.2f}x")
+    w_s, w_r = n_sup - sup[(True, True)], n_ref - sup[(False, True)]
+    odds = ((sup[(True, True)] * w_r) / (w_s * sup[(False, True)])
+            if w_s and sup[(False, True)] else None)
+    try:
+        from scipy.stats import fisher_exact
+        fp_ = float(fisher_exact([[sup[(True, True)], w_s], [sup[(False, True)], w_r]])[1])
+    except Exception:
+        fp_ = None
+    if odds:
+        print(f"    odds ratio {odds:.2f}" + (f"   Fisher p {fp_:.2g}" if fp_ is not None else ""))
+    rep["support_definition"] = "answer match on >= 1 probe (mpv.verdict)"
     rep["support_precision"] = {
         "supported_n": n_sup, "supported_correct": sup[(True, True)],
-        "refuted_n": n_ref, "refuted_correct": sup[(False, True)], "base_rate": base}
+        "refuted_n": n_ref, "refuted_correct": sup[(False, True)], "base_rate": base,
+        "odds_ratio": odds, "fisher_p": fp_}
+    # ... and the OLD definition (detection_score < 1: structure-only matches
+    # counted as support), kept only so the change is visible.
+    leg = Counter()
+    for qid, ms, pw, y, t, vd in det:
+        if ms is not None:
+            leg[(ms < 1.0, y == 0)] += 1
+    rep["support_precision_legacy"] = {
+        "definition": "detection_score < 1 (answer OR program-structure match)",
+        "supported_n": leg[(True, True)] + leg[(True, False)],
+        "supported_correct": leg[(True, True)],
+        "refuted_n": leg[(False, True)] + leg[(False, False)],
+        "refuted_correct": leg[(False, True)]}
+    print(f"    (old definition, structure-only matches counted as support: "
+          f"{rep['support_precision_legacy']['supported_correct']}/"
+          f"{rep['support_precision_legacy']['supported_n']} supported correct)")
 
     # ---- detection ---------------------------------------------------------
-    have = [(s, pw, y, t) for _, s, pw, y, t in det if s is not None and pw is not None]
+    have = [(s, pw, y, t, vd) for _, s, pw, y, t, vd in det if s is not None and pw is not None]
     print(f"\n  DETECTION on pass-1 traces  (MPV applicable on {len(have)}/{len(det)} = "
           f"{len(have)/max(len(det),1):.1%}; the rest abstain)")
     if have:
-        au_m = _auroc([s for s, _, _, _ in have], [y for _, _, y, _ in have])
-        au_p = _auroc([pw for _, pw, _, _ in have], [y for _, _, y, _ in have])
+        au_m = _auroc([s for s, _, _, _, _ in have], [y for _, _, y, _, _ in have])
+        au_p = _auroc([pw for _, pw, _, _, _ in have], [y for _, _, y, _, _ in have])
         best = None
         for w in (0.25, 0.5, 0.75):
-            au_b = _auroc([w * s + (1 - w) * pw for s, pw, _, _ in have], [y for _, _, y, _ in have])
+            au_b = _auroc([w * s + (1 - w) * pw for s, pw, _, _, _ in have],
+                          [y for _, _, y, _, _ in have])
             if best is None or au_b > best[1]:
                 best = (w, au_b)
         print(f"    AUROC  MPV alone {au_m:.3f}   p_wrong alone {au_p:.3f}   "
               f"blend(w={best[0]}) {best[1]:.3f}")
         rep["detection"] = {"n": len(have), "auroc_mpv": au_m, "auroc_pwrong": au_p,
                             "auroc_blend": best[1], "blend_w": best[0]}
-        # by true failure type: fraction of wrong traces with MPV score = 1 (fully refuted)
-        print("    refuted (consistency 0) by TRUE failure type:")
+        # by true failure type: share of traces the probe REFUTES (no answer match)
+        print("    refuted (no probe answer matched) by TRUE failure type:")
         by = defaultdict(lambda: [0, 0])
-        for s, _, y, t in have:
-            by[t][1] += 1; by[t][0] += (s >= 1.0 - 1e-9)
+        for s, _, y, t, vd in have:
+            if vd is None:
+                continue
+            by[t][1] += 1; by[t][0] += (vd == "refute")
         rep["refuted_by_type"] = {}
         for t, (k, m) in sorted(by.items(), key=lambda x: -x[1][1]):
             print(f"      {t:<12} {k:>4}/{m:<4} = {k/m:6.1%}")
             rep["refuted_by_type"][t] = {"refuted": k, "n": m}
-        print("    (CORRECT row = false-refutation rate; lower is better. Compare WP/SM "
-              "against the 12%/28% the shipped detector flags.)")
+        print("    (CORRECT row = false-refutation rate; lower is better.)")
+
+    # ---- [FIX 2026-12] computed diagnostics, replacing hard-coded figures ----
+    print("\n  STATIC DETECTOR flag rate by TRUE failure type (all rows, cut as run):")
+    rep["detector_flag_rate_by_type"] = {}
+    for t, (k, m) in sorted(flag_by_type.items(), key=lambda x: -x[1][1]):
+        print(f"      {t:<12} {k:>4}/{m:<4} = {k/max(m,1):6.1%}")
+        rep["detector_flag_rate_by_type"][t] = {"flagged": k, "n": m}
+    fl, nf = typehead["flagged"], typehead["unflagged"]
+    allk, alln = fl[0] + nf[0], fl[1] + nf[1]
+    print(f"\n  TYPE HEAD on this split: {allk}/{alln} = {allk/max(alln,1):.3f} of wrong traces;"
+          f"  {fl[0]}/{fl[1]} = {fl[0]/max(fl[1],1):.3f} of flagged wrong traces")
+    rep["type_head_accuracy"] = {"all_wrong": allk / max(alln, 1), "n_wrong": alln,
+                                 "flagged_wrong": fl[0] / max(fl[1], 1), "n_flagged_wrong": fl[1]}
+    if qprime["n"]:
+        qa = qprime["right"] / qprime["n"]
+        oa = qp_orig[0] / max(qp_orig[1], 1)
+        print(f"\n  MODEL ACCURACY ON Q' (ctc.perturbed_gold, scoring only): "
+              f"{qprime['right']}/{qprime['n']} = {qa:.1%}  "
+              f"[{qprime['no_gold']} probes without a computable perturbed answer]")
+        print(f"  pass-1 accuracy on the same probed questions: "
+              f"{qp_orig[0]}/{qp_orig[1]} = {oa:.1%}")
+        rep["qprime_accuracy"] = {"right": qprime["right"], "n": qprime["n"],
+                                  "acc": qa, "no_gold": qprime["no_gold"],
+                                  "pass1_acc_same_questions": oa}
 
     out = Path(a.out) if a.out else root / "mpv_report.json"
     rep["reasons"] = dict(reasons)

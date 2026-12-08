@@ -439,6 +439,10 @@ def main():
         res = gen.generate(q, 2, manual_exemplars=seeds, pool_exemplars=pool,
                            category_info=info, max_new_tokens=a.max_new_tokens,
                            return_logprobs=False, knn_fn=knn)
+        # [FIX 2026-12] keep the exemplars and decoding this attempt used, so the
+        # probe (run_mpv.py) can compare its own prompt with pass-1's.
+        _solve.last_meta = {"exemplars": res.get("exemplars"),
+                            "decoding": res.get("decoding")}
         return res["trace"], G.extract_final_answer(res["trace"])
 
     # [AUDIT D66] the negative bank the typed arm uses. Built from the POOL store,
@@ -527,7 +531,10 @@ def main():
                # [AUDIT D71] CTC2.predict returns no "features" key. The old
                # row["features"] = pred["features"] raised KeyError on the first
                # problem, before a single trace was written.
-               "features": pred.get("features")}
+               "features": pred.get("features"),
+               # [FIX 2026-12] provenance of the pass-1 prompt and decoding
+               "pass1_exemplars": (getattr(_solve, "last_meta", {}) or {}).get("exemplars"),
+               "pass1_decoding": (getattr(_solve, "last_meta", {}) or {}).get("decoding")}
 
         # 3. cure, here and now, before the next question is touched
         if flagged and a.retry_flagged:
@@ -588,7 +595,18 @@ def main():
                 c2, _l2, _d2, _ = K.score_trace(q, row["retry_trace"],
                                                 prob["answer"], gold)
                 row["retry_correct"] = bool(c2.correct)
-            row["final_correct"] = bool(comps.correct or row.get("retry_correct"))
+            # [FIX 2026-12] DEPLOYABLE scoring. This was
+            #     final_correct = pass1_correct OR retry_correct
+            # i.e. "union" scoring: a question counted as solved if EITHER attempt
+            # was right, which needs the answer key to pick the right one. It made
+            # the dev summary read 40.0% / broken 0 / McNemar p = 3e-8. A deployed
+            # REPLACE pipeline returns the retry whenever it retried, so that is
+            # what final_correct now means. The union is kept only under a name
+            # that says what it is, and is never used in any accuracy below.
+            row["final_correct"] = bool(row["retry_correct"] if "retry_correct" in row
+                                        else comps.correct)
+            row["either_correct_ORACLE_not_deployable"] = bool(
+                comps.correct or row.get("retry_correct"))
 
         f.write(json.dumps(row) + "\n"); f.flush()
         if "retry_trace" in row:
@@ -709,6 +727,11 @@ def main():
         return
 
     scored = [r for r in rows if "correct" in r]
+    # [FIX 2026-12] rows restored from a store written before the fix carry the
+    # old union value in final_correct; recompute it the deployable way.
+    for r in scored:
+        r["final_correct"] = bool(r["retry_correct"] if "retry_correct" in r
+                                  else r["correct"])
     y = [not r["correct"] for r in scored]            # True = actually WRONG
     p = [r["p_wrong"] for r in scored]
 

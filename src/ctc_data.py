@@ -26,7 +26,9 @@ A (question, trace) pair with its outcome, wherever it came from. A retry trace 
 as legitimate a training example as a pass-1 trace: same model, same task, and it
 is the distribution CTC actually meets on a second attempt.
 
-DEDUPLICATION matters. Greedy decoding means the same prompt yields the same trace,
+DEDUPLICATION matters. Retries are greedy, so the same retry prompt yields the same trace
+(pass-1 is sampled at temperature 0.7 -- config.FEWSHOT_TEMPERATURE -- but is forked
+and shared across arms),
 and arms share exemplars, so near-identical rows recur across runs. Training on
 duplicates inflates cross-validation scores because copies of one trace land in
 both the train and test folds.

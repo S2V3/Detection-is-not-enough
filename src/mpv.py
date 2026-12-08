@@ -490,8 +490,11 @@ def select(question: str, candidates: list[tuple[str, Optional[float], str]],
 
     # 2. metamorphic consistency.  A candidate whose program predicted at least one
     #    probe answer beats everything that did not; among those, net agreement
-    #    decides.  A candidate that was tested and NEVER agreed is refuted: it drops
-    #    below untested candidates rather than winning by default.
+    #    decides.  [FIX 2026-12] Refutation never DEMOTES a candidate: a candidate
+    #    that was tested and never agreed simply does not enter this tier, and the
+    #    later tiers treat it exactly like an untested one (the earlier comment said
+    #    it "drops below untested candidates"; the code never did that, and the
+    #    paper's rule is that support may promote, refutation may not demote).
     cons = {s.index: (s.n_agree - (s.n_applicable - s.n_agree)) for s in scores}
     supported = [s for s in tied if s.n_applicable >= min_probes and s.n_agree > 0]
     if supported:
@@ -534,6 +537,21 @@ def select(question: str, candidates: list[tuple[str, Optional[float], str]],
     # 6. order: prefer the original candidates over back-substitutions
     tied.sort(key=lambda s: s.index)
     return tied[0].index, "order", scores
+
+
+def verdict(question: str, trace: str, answer, probes: list[Probe]) -> Optional[str]:
+    """[FIX 2026-12] The paper's verdict for ONE trace, by ANSWER only:
+        'support'  at least one probe answer equals the trace program's prediction
+        'refute'   the program was executable on >= 1 probe and never matched
+        None       abstain (no probe applicable)
+    detection_score() below also gives half credit for matching program STRUCTURE;
+    that graded score is fine for ranking (AUROC) but is not the paper's
+    definition of support, which earlier counted 33 structure-only matches as
+    'supported' on the paper-v1 test set."""
+    s = score_candidates(question, [(trace, answer, "x")], probes)[0]
+    if not s.n_applicable:
+        return None
+    return "support" if s.n_agree > 0 else "refute"
 
 
 def detection_score(question: str, trace: str, answer, probes: list[Probe]) -> Optional[float]:

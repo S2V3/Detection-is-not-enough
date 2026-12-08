@@ -948,7 +948,10 @@ def apply_cure(gen, question, prev_trace, prev_answer, diagnosis, pool, seeds,
         # to the diagnosis.
         import random as _rnd
         rate = float(getattr(config, "GENERIC_RESAMPLE_RATE", 0.0))
-        if rate > 0 and _rnd.Random(hash(rec_id) & 0xFFFFFFFF).random() < rate:
+        # [FIX 2026-12] crc32, not hash(): hash() is salted per process, so the
+        # set of resampled questions changed on every run and was never logged.
+        import zlib as _zlib
+        if rate > 0 and _rnd.Random(_zlib.crc32(str(rec_id).encode())).random() < rate:
             alt, _ = gen._run_model(
                 prompt, temperature=float(getattr(config, "ACCEPT_RESAMPLE_TEMP", 0.7)),
                 max_new_tokens=max_new_tokens, num_return_sequences=1,

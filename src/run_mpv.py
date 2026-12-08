@@ -87,6 +87,14 @@ def main():
     ap.add_argument("--secret-name", default="HF_TOKEN")
     ap.add_argument("--show-every", type=int, default=25)
     ap.add_argument("--dry-run", action="store_true", help="plan only, no model")
+    # [FIX 2026-12] optional both-ways exemplar comparison. Default unchanged.
+    ap.add_argument("--exemplar-mode", choices=["natural", "pinned", "both"],
+                    default="natural",
+                    help="natural (default, paper v1): retrieve exemplars for Q' as "
+                         "pass-1 retrieved them for Q -- the model's own behaviour. "
+                         "pinned: reuse pass-1's exact exemplars for Q'. both: write "
+                         "one probe answer per mode, to measure how much the "
+                         "exemplar change alone moves the verdict.")
     a = ap.parse_args()
 
     root = Path(a.store)
@@ -116,7 +124,8 @@ def main():
         for ln in open(out_path):
             try:
                 d = json.loads(ln)
-                done.add((d["id"], d["perturbed_question"]))
+                done.add((d["id"], d["perturbed_question"],
+                          d.get("exemplar_mode", "natural")))
             except Exception:
                 pass
         print(f"  RESUME: {len(done)} probes already generated")
@@ -168,24 +177,67 @@ def main():
         {"pool_size": len(pool), "pool_fp": fp_pool, "n_seeds": len(seeds),
          "seeds_fp": fp_seeds, "retrieval": a.retrieval, "strategy": a.strategy,
          "exemplar_budget": a.exemplar_budget, "max_new_tokens": a.max_new_tokens,
-         "model": a.model}, indent=2))
+         "model": a.model, "exemplar_mode": a.exemplar_mode,
+         "fewshot_temperature": float(getattr(K.config, "FEWSHOT_TEMPERATURE", 0.7))
+         if hasattr(K, "config") else None,
+         "decode_seed": getattr(getattr(K, "config", None), "DECODE_SEED", None)},
+         indent=2))
 
+    # [FIX 2026-12] pass-1's exemplars, per question. Taken from the row when the
+    # stage-3 run logged them (pass1_exemplars), otherwise reconstructed by
+    # running the SAME deterministic retrieval on the ORIGINAL question.
+    by_id = {}
+    for e in list(pool) + list(seeds):
+        if e.get("id") is not None:
+            by_id[e["id"]] = e
+    _p1_cache = {}
+
+    def pass1_exemplars(r):
+        if r["id"] in _p1_cache:
+            return _p1_cache[r["id"]]
+        logged = r.get("pass1_exemplars")
+        exs, src = None, None
+        if logged and all(x.get("id") in by_id for x in logged):
+            exs, src = [by_id[x["id"]] for x in logged], "logged"
+        else:
+            _, kw = G._build_prompt(a.strategy, r["question"], seeds, pool,
+                                    cat.categorize(r["question"]), knn)
+            exs, src = kw.get("_exemplars"), "reconstructed"
+        _p1_cache[r["id"]] = (exs, src)
+        return exs, src
+
+    modes = ["natural", "pinned"] if a.exemplar_mode == "both" else [a.exemplar_mode]
     f = open(out_path, "a")
     t0 = time.time(); n_gen = 0
     for i, (r, j, p) in enumerate(plan, 1):
-        if (r["id"], p.perturbed_question) in done:
-            continue
-        g = gen.generate(p.perturbed_question, a.strategy, manual_exemplars=seeds,
-                         pool_exemplars=pool,
-                         category_info=cat.categorize(p.perturbed_question),
-                         max_new_tokens=a.max_new_tokens,
-                         return_logprobs=False, knn_fn=knn)
-        p.model_trace = g["trace"]
-        p.model_answer = extract_final_answer(g["trace"])
-        rec = p.to_dict()
-        rec.update({"id": r["id"], "probe_index": j, "question": r["question"]})
-        f.write(json.dumps(rec) + "\n"); f.flush()
-        n_gen += 1
+        p1_exs, p1_src = pass1_exemplars(r)
+        p1_log = G.exemplar_log(p1_exs) if p1_exs is not None else None
+        for mode in modes:
+            if (r["id"], p.perturbed_question, mode) in done:
+                continue
+            g = gen.generate(p.perturbed_question, a.strategy, manual_exemplars=seeds,
+                             pool_exemplars=pool,
+                             category_info=cat.categorize(p.perturbed_question),
+                             max_new_tokens=a.max_new_tokens,
+                             return_logprobs=False, knn_fn=knn,
+                             fixed_exemplars=(p1_exs if mode == "pinned" else None))
+            p.model_trace = g["trace"]
+            p.model_answer = extract_final_answer(g["trace"])
+            rec = p.to_dict()
+            used = g.get("exemplars") or []
+            same = None
+            if p1_log is not None and used:
+                a_ = {x["qhash"] for x in used}; b_ = {x["qhash"] for x in p1_log}
+                same = len(a_ & b_) / max(len(a_ | b_), 1)
+            rec.update({"id": r["id"], "probe_index": j, "question": r["question"],
+                        "exemplar_mode": mode,
+                        "exemplars": used,                 # what Q' was asked with
+                        "pass1_exemplars": p1_log,         # what Q was asked with
+                        "pass1_exemplars_source": p1_src,  # logged | reconstructed
+                        "exemplar_jaccard_vs_pass1": same,
+                        "decoding": g.get("decoding")})
+            f.write(json.dumps(rec) + "\n"); f.flush()
+            n_gen += 1
         if a.show_every and n_gen % a.show_every == 0:
             print(f"  [{i}/{len(plan)}] {(time.time()-t0)/n_gen:.1f}s/probe", flush=True)
     f.close()
