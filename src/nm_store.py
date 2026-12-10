@@ -9,9 +9,11 @@ JSON lines across EVERY *.jsonl in the store, which only ever grows, whatever
 stage is running. One shared clone of the results branch serves every pusher in
 the notebook, guarded by a lock, so two GPU lanes never run git at the same time.
 
+    (results go to Detection-is-not-enough: see WHERE RESULTS GO below)
     restore(run, dest, token)        newest/biggest results/store_<run>_* -> dest
     restore_dir(name, dest, token)   an exact results/<name> directory -> dest
-    Pusher(store, run, token).start() / .stop()
+    Pusher(store, run, token).start() / .stop()   (.stop() also publishes to main)
+    publish_main(src, name, token)   a finished store -> results/<name>/ on main
     merge(shard_dirs, dest)          concatenate shard stores (dedup by key)
     subset(src, dest, n)             first n rows by id, and everything keyed to them
 """
@@ -25,10 +27,26 @@ import subprocess
 import threading
 from pathlib import Path
 
-REPO_URL = "github.com/S2V3/fade.git"
-BRANCH = "results"
+# [FIX 2026-12] WHERE RESULTS GO.
+#   every 10 minutes  -> the `results` BRANCH of Detection-is-not-enough
+#                        (results/store_<run>_inprogress, plus _final_<stamp> at the end)
+#   when a run ends   -> ALSO copied once to results/<run>/ on MAIN, so the repo's
+#                        front page shows finished results only (FADE_PUBLISH_MAIN=0 turns
+#                        this off)
+#   reading old runs  -> the Llama-2 stores the paper used live on fade's `results`
+#                        branch. restore_dir(<exact name>) looks in Detection-is-not-enough
+#                        first and falls back to that archive (read-only, no token
+#                        needed); restore(<run>) does so only with archive=True.
+# Override with FADE_RESULTS_REPO / FADE_RESULTS_BRANCH / FADE_ARCHIVE_REPO.
+REPO_URL = os.environ.get("FADE_RESULTS_REPO", "github.com/S2V3/Detection-is-not-enough.git")
+BRANCH = os.environ.get("FADE_RESULTS_BRANCH", "results")
+MAIN_BRANCH = os.environ.get("FADE_MAIN_BRANCH", "main")
+PUBLISH_MAIN = os.environ.get("FADE_PUBLISH_MAIN", "1") != "0"
+ARCHIVE_URL = os.environ.get("FADE_ARCHIVE_REPO", "github.com/S2V3/fade.git")
 WORK = Path(os.environ.get("NM_WORK", "/kaggle/working"))
 CLONE = WORK / "_nm_results"
+ARCHIVE_CLONE = WORK / "_nm_archive"
+MAIN_CLONE = WORK / "_nm_main"
 _LOCK = threading.Lock()
 
 # rows are de-duplicated on these keys when shards are merged
@@ -75,48 +93,98 @@ def _sanitise_copy(src, dst):
     return dropped
 
 
-def _clone(token, refresh=False):
-    auth = f"https://{token}@{REPO_URL}" if token else f"https://{REPO_URL}"
-    if (CLONE / ".git").is_dir():
+def _auth(url, token):
+    return f"https://{token}@{url}" if token else f"https://{url}"
+
+
+def _git_identity(c):
+    _run(["git", "config", "user.email", "fade@kaggle"], cwd=c)
+    _run(["git", "config", "user.name", "fade"], cwd=c)
+
+
+def _clone(token, refresh=False, url=None, dest=None, branch=None):
+    """A depth-1 clone of `branch` of `url` in `dest`. If the branch does not exist
+    yet (first run on Detection-is-not-enough), start it as an empty orphan branch;
+    the first push creates it on GitHub."""
+    url, dest, branch = url or REPO_URL, Path(dest or CLONE), branch or BRANCH
+    if (dest / ".git").is_dir():
         if refresh:
-            _run(["git", "fetch", "--depth", "1", "origin", BRANCH], cwd=CLONE)
-            _run(["git", "reset", "--hard", f"origin/{BRANCH}"], cwd=CLONE)
-        return CLONE
-    shutil.rmtree(CLONE, ignore_errors=True)
-    r = _run(["git", "clone", "--depth", "1", "--branch", BRANCH, auth, str(CLONE)])
+            f = _run(["git", "fetch", "--depth", "1", "origin", branch], cwd=dest)
+            if f.returncode == 0:
+                _run(["git", "reset", "--hard", f"origin/{branch}"], cwd=dest)
+        return dest
+    shutil.rmtree(dest, ignore_errors=True)
+    r = _run(["git", "clone", "--depth", "1", "--branch", branch, _auth(url, token), str(dest)])
     if r.returncode:
-        raise RuntimeError(f"clone of {BRANCH} failed: {r.stderr.strip()[:200]}")
-    _run(["git", "config", "user.email", "fade@kaggle"], cwd=CLONE)
-    _run(["git", "config", "user.name", "fade"], cwd=CLONE)
-    return CLONE
+        if "not found in upstream" not in r.stderr and "Remote branch" not in r.stderr:
+            raise RuntimeError(f"clone of {url}@{branch} failed: {r.stderr.strip()[:200]}")
+        dest.mkdir(parents=True)
+        _run(["git", "init", "-q"], cwd=dest)
+        _run(["git", "remote", "add", "origin", _auth(url, token)], cwd=dest)
+        _run(["git", "checkout", "-q", "--orphan", branch], cwd=dest)
+        (dest / "results").mkdir(exist_ok=True)
+        (dest / "results" / "README.md").write_text(
+            "Checkpoints written every 10 minutes by nm_store.py. Finished runs are "
+            "also copied to results/ on main.\n")
+        _git_identity(dest)
+        _run(["git", "add", "-A"], cwd=dest)
+        _run(["git", "commit", "-q", "-m", f"start the {branch} branch"], cwd=dest)
+        print(f"  [nm_store] {url} has no '{branch}' branch yet -- it is created on the first push")
+    _git_identity(dest)
+    return dest
+
+
+def _find_in(clone_dir, name=None, prefix=None):
+    res = Path(clone_dir) / "results"
+    if not res.is_dir():
+        return []
+    if name:
+        return [res / name] if (res / name).is_dir() else []
+    return [d for d in res.iterdir() if d.is_dir() and d.name.startswith(prefix)]
+
+
+def _archive(refresh=True):
+    """fade's results branch (the Llama-2 paper stores), read-only."""
+    try:
+        return _clone(None, refresh=refresh, url=ARCHIVE_URL, dest=ARCHIVE_CLONE, branch="results")
+    except Exception as e:
+        print(f"  [nm_store] archive {ARCHIVE_URL} unavailable: {e}")
+        return None
 
 
 def restore_dir(name, dest, token, refresh=True) -> bool:
-    """Copy results/<name> (an exact directory name) to dest."""
+    """Copy results/<name> (an exact directory name) to dest: from the results
+    branch of Detection-is-not-enough, else from fade's archive."""
     with _LOCK:
-        c = _clone(token, refresh=refresh)
-        src = c / "results" / name
-        if not src.is_dir():
-            print(f"  [nm_store] results/{name} not on the branch")
+        hits = _find_in(_clone(token, refresh=refresh), name=name)
+        where = REPO_URL
+        if not hits and ARCHIVE_URL and ARCHIVE_URL != REPO_URL:
+            a = _archive(refresh)
+            hits = _find_in(a, name=name) if a else []
+            where = ARCHIVE_URL
+        if not hits:
+            print(f"  [nm_store] results/{name} not found on {REPO_URL} or {ARCHIVE_URL}")
             return False
         shutil.rmtree(dest, ignore_errors=True)
-        shutil.copytree(src, dest)
-    print(f"  [nm_store] restored results/{name} -> {dest} ({jsonl_lines(dest)} lines)")
+        shutil.copytree(hits[0], dest)
+    print(f"  [nm_store] restored results/{name} from {where} -> {dest} ({jsonl_lines(dest)} lines)")
     return True
 
 
-def restore(run, dest, token, refresh=True) -> int:
+def restore(run, dest, token, refresh=True, archive=False) -> int:
     """Restore the largest results/store_<run>_* checkpoint into dest, unless the
-    local copy is already at least as large. Returns the line count now in dest."""
+    local copy is already at least as large. Looks in Detection-is-not-enough only;
+    archive=True also looks in fade's archive. It is OFF by default on purpose:
+    fade holds a Sep-2026 'nm_qwen35_4b_v2_*' run made with the OLD code, and a new
+    run must never silently resume from it. Returns the line count now in dest."""
     local = jsonl_lines(dest)
     with _LOCK:
-        c = _clone(token, refresh=refresh)
-        res = c / "results"
-        cands = []
-        if res.is_dir():
-            for d in res.iterdir():
-                if d.is_dir() and d.name.startswith(f"store_{run}_"):
-                    cands.append((jsonl_lines(d), d.name, d))
+        cands = [(jsonl_lines(d), d.name, d) for d in
+                 _find_in(_clone(token, refresh=refresh), prefix=f"store_{run}_")]
+        if not cands and archive and ARCHIVE_URL and ARCHIVE_URL != REPO_URL:
+            a = _archive(refresh)
+            cands = [(jsonl_lines(d), d.name, d) for d in
+                     (_find_in(a, prefix=f"store_{run}_") if a else [])]
         cands.sort(reverse=True)
         if cands and cands[0][0] > local:
             shutil.rmtree(dest, ignore_errors=True)
@@ -128,11 +196,45 @@ def restore(run, dest, token, refresh=True) -> int:
     return local
 
 
+def publish_main(src, name, token, message=None) -> bool:
+    """[FIX 2026-12] Copy a FINISHED store to results/<name>/ on main (overwrites
+    an older copy of the same run). Called once per run, never every 10 minutes."""
+    if not token:
+        print("  [nm_store] no GitHub token -- not publishing to main")
+        return False
+    with _LOCK:
+        p = None
+        for attempt in range(3):
+            try:
+                c = _clone(token, refresh=True, dest=MAIN_CLONE, branch=MAIN_BRANCH)
+            except Exception as e:
+                print(f"  [nm_store] clone of {MAIN_BRANCH} failed: {e}")
+                return False
+            d = c / "results" / name
+            shutil.rmtree(d, ignore_errors=True)
+            d.parent.mkdir(parents=True, exist_ok=True)
+            _sanitise_copy(src, d)
+            _run(["git", "add", "-A", "results"], cwd=c)
+            if not _run(["git", "status", "--porcelain"], cwd=c).stdout.strip():
+                print(f"  [nm_store] results/{name} on {MAIN_BRANCH} already up to date")
+                return True
+            _run(["git", "commit", "-q", "-m", message or f"results/{name}: finished run "
+                  f"({jsonl_lines(d)} lines)"], cwd=c)
+            p = _run(["git", "push", "origin", f"HEAD:{MAIN_BRANCH}"], cwd=c)
+            if p.returncode == 0:
+                break
+    ok = p is not None and p.returncode == 0
+    print(f"  [nm_store] publish results/{name} -> {MAIN_BRANCH}: "
+          f"{'ok' if ok else (p.stderr or '').strip()[:160]}")
+    return ok
+
+
 class Pusher:
     """Checkpoint a store to results/store_<run>_inprogress every `minutes`."""
 
-    def __init__(self, store, run, token, minutes=10, verbose=True):
+    def __init__(self, store, run, token, minutes=10, verbose=True, publish=None):
         self.store, self.run, self.token = str(store), run, token
+        self.publish = PUBLISH_MAIN if publish is None else publish
         self.interval = max(60, int(minutes * 60))
         self.verbose = verbose
         self._stop = threading.Event()
@@ -177,6 +279,8 @@ class Pusher:
             self.last = n
             self._log(f"pushed {n} lines" + (f" (dropped {dropped} torn)" if dropped else "")
                       + (" [FINAL]" if final else ""))
+            if final and self.publish:
+                publish_main(self.snap, self.run, self.token)
             return True
         self._log(f"PUSH FAILED: {(p.stderr or '').strip()[:160]}")
         return False

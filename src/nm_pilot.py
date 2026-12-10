@@ -41,7 +41,11 @@ WHAT IT REPORTS  (python nm_pilot.py report -> pilot_report.json + .md)
 and a VERDICT per arm with the thresholds below, plus which arm to keep.
 
 Resumable: every finished question is appended to <out>/<arm>/rows.jsonl at once;
-re-running the same command skips questions already done.
+re-running the same command skips questions already done. With a GitHub token
+(Kaggle Secret GH_TOKEN) each arm is checkpointed every 10 minutes to the
+`results` branch of Detection-is-not-enough and restored from there in a new
+session; `report` then copies the finished pilot to results/nm_<out folder name>/ on main
+(results/nm_pilot/ for the default folder).
 """
 from __future__ import annotations
 
@@ -74,6 +78,20 @@ def default_out() -> Path:
         else REPO_DIR.parent / "pilot"
 
 
+# ------------------------------------------------------------- GitHub (optional)
+def gh_token(secret_name: str = "GH_TOKEN"):
+    """A GitHub token with write access to Detection-is-not-enough, from a Kaggle
+    Secret or $FADE_GH_TOKEN. None -> results stay in /kaggle/working only."""
+    try:
+        from kaggle_secrets import UserSecretsClient
+        t = UserSecretsClient().get_secret(secret_name)
+        if t:
+            return t.strip()
+    except Exception:
+        pass
+    return (os.environ.get("FADE_GH_TOKEN") or "").strip() or None
+
+
 # --------------------------------------------------------------------------- run
 def run(a) -> None:
     import kaggle_run as K
@@ -90,6 +108,18 @@ def run(a) -> None:
     out = Path(a.out) / a.arm
     out.mkdir(parents=True, exist_ok=True)
     rows_path = out / "rows.jsonl"
+    # [FIX 2026-12] checkpoints: every 10 min to the `results` branch of
+    # Detection-is-not-enough (results/store_nm_pilot_<arm>_inprogress); a new
+    # Kaggle session restores from there, so a dead session loses <= 10 minutes.
+    import nm_store as NS
+    token = None if a.no_push else gh_token(a.gh_secret)
+    pusher = None
+    if token:
+        run_name = f"nm_{Path(a.out).name}_{a.arm}"          # nm_pilot_rp100, nm_rp_check_rp115, ...
+        NS.restore(run_name, out, token)
+        pusher = NS.Pusher(out, run_name, token, minutes=10, publish=False).start()
+    else:
+        print("  (no GitHub token: results stay in this notebook's output only)")
     done = set()
     if rows_path.exists():
         done = {json.loads(l)["id"] for l in open(rows_path) if l.strip()}
@@ -114,6 +144,8 @@ def run(a) -> None:
           f"{len(done)} already done | seeds {len(seeds)} | pool {len(pool)}")
     if not todo:
         print("  nothing to do")
+        if pusher:
+            pusher.stop(final=True)
         return
 
     model, tok = K.load_model(token)
@@ -172,6 +204,8 @@ def run(a) -> None:
                   f"ans {ans!s:<10} gold {gold:<8g} {'OK' if ok else 'x '} "
                   f"{row['diagnosis'] or ''}", flush=True)
     print(f"  arm {a.arm} done -> {rows_path}")
+    if pusher:
+        pusher.stop(final=True)
 
 
 def _qid(p, i) -> str:
@@ -271,7 +305,7 @@ def summarise(rows: list[dict]) -> dict:
         "think_leaks": sum(r["think_leak"] for r in rows),
         "zero_equation_traces": sum(r["n_equations"] == 0 for r in rows),
         "stop_reasons": dict(stops),
-        "cap_rate": stops.get("cap", 0) / max(n, 1),
+        "cap_rate": (stops.get("cap", 0) + stops.get("cap?", 0)) / max(n, 1),
         "loopguard_rate": stops.get("loopguard", 0) / max(n, 1),
         "n_wrong": len(wrong),
         "gold_in_wrong_trace": sum(r["gold_in_trace"] for r in wrong),
@@ -343,6 +377,11 @@ def report(a) -> dict:
     md = _markdown(rep, arms)
     (root / "pilot_report.md").write_text(md)
     print(md)
+    token = None if getattr(a, "no_push", False) else gh_token(getattr(a, "gh_secret", "GH_TOKEN"))
+    if token:                     # the finished pilot -> results/nm_pilot/ on main
+        import nm_store as NS
+        NS.publish_main(root, f"nm_{root.name}", token,
+                        message=f"results/nm_{root.name}: pilot report + traces")
     return rep
 
 
@@ -380,6 +419,68 @@ def _markdown(rep, arms) -> str:
     return "\n".join(L)
 
 
+# ------------------------------------------------- check a REAL train run (no waste)
+def rows_from_store(store: Path, a_cap: int = 1024) -> list[dict]:
+    """Pass-1 rows of a kaggle_run.py store, in nm_pilot's row shape."""
+    from extraction import extract_final_answer, extract_equations
+    out = []
+    f = Path(store) / "results.jsonl"
+    if not f.exists():
+        return out
+    for l in open(f, errors="replace"):
+        try:
+            x = json.loads(l)
+        except Exception:
+            continue                                  # a half-written last line
+        if x.get("phase") != "pass1":
+            continue
+        tr = x.get("trace") or ""
+        ans = extract_final_answer(tr)
+        gold = float(x["gold_answer"])
+        ok = ans is not None and math.isclose(float(ans), gold, rel_tol=1e-6, abs_tol=1e-6)
+        stop = x.get("stop") or {}
+        if not stop and x.get("gen_tokens") is not None:  # stores written before stop logging
+            stop = {"reason": "cap?" if x["gen_tokens"] >= 0.98 * a_cap else "unknown"}
+        stop = dict(stop)
+        stop.setdefault("prompt_tokens", x.get("prompt_tokens"))
+        out.append({
+            "id": x["id"], "question": x["question"], "gold_solution": x.get("gold_solution"),
+            "gold_answer": gold, "trace": tr, "answer": ans, "correct": ok,
+            "hash_appended": bool(x.get("hash_appended")),
+            "answer_source": _answer_source(tr, x.get("hash_appended")),
+            "stop": stop, "sec": x.get("gen_seconds") or 0.0, "num_tokens": x.get("gen_tokens"),
+            "n_equations": len(extract_equations(tr)),
+            "think_leak": ("<think>" in tr) or ("</think>" in tr),
+            "gold_in_trace": (not ok) and _value_in_text(gold, tr),
+            "diagnosis": None if ok else (x.get("diagnosis") or "NONE"),
+        })
+    return out
+
+
+def check(a) -> int:
+    """The pilot checks on the first N pass-1 rows of a real train run (its shard
+    stores). Exit code 0 = GO, 3 = FIX FIRST, 4 = not enough rows yet."""
+    # the first N/k of each shard, so both shards are represented equally
+    per = a.n // max(len(a.stores), 1)
+    have = {str(st_): rows_from_store(Path(st_)) for st_ in a.stores}
+    if any(len(v) < per for v in have.values()):
+        print(f"  pass-1 rows so far: {[len(v) for v in have.values()]} -- need {per} per shard")
+        return 4
+    pick = []
+    for v in have.values():
+        pick += sorted(v, key=lambda r: r["id"])[:per]
+    s = summarise(pick)
+    rep = {"source": [str(x) for x in a.stores], "arms": {"train_run": s}}
+    out = Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "pilot_check.json").write_text(json.dumps(rep, indent=2, default=str))
+    md = _markdown(rep, {"train_run": pick})
+    (out / "pilot_check.md").write_text(md)
+    print(md)
+    print(f"\n  VERDICT: {s['verdict']}")
+    return 0 if s["verdict"] == "GO" else 3
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[1])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -395,11 +496,22 @@ def main():
     r.add_argument("--pool-jsonl", default=None, help="pool.jsonl of a train run (3-stage retrieval)")
     r.add_argument("--shard", default=None, help="k/m: run every m-th question starting at k")
     r.add_argument("--secret-name", default="HF_TOKEN")
+    r.add_argument("--gh-secret", default="GH_TOKEN", help="Kaggle Secret with a GitHub token")
+    r.add_argument("--no-push", action="store_true", help="never write to GitHub")
     r.add_argument("--out", default=str(default_out()))
     p = sub.add_parser("report")
     p.add_argument("--out", default=str(default_out()))
     p.add_argument("--model", default=None, help=argparse.SUPPRESS)   # ignored (nm_patch adds it)
+    p.add_argument("--gh-secret", default="GH_TOKEN")
+    p.add_argument("--no-push", action="store_true")
+    c = sub.add_parser("check", help="pilot checks on the first N pass-1 rows of a real train run")
+    c.add_argument("--stores", nargs="+", required=True, help="the train shard store dirs")
+    c.add_argument("--n", type=int, default=200)
+    c.add_argument("--out", default=str(default_out()))
+    c.add_argument("--model", default=None, help=argparse.SUPPRESS)
     a = ap.parse_args()
+    if a.cmd == "check":
+        sys.exit(check(a))
     (run if a.cmd == "run" else report)(a)
 
 

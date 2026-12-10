@@ -68,8 +68,14 @@ class Cfg:
     # across models is "the cap must not bind", so non-Llama models default to 1024.
     train_max_tok: int | None = None    # None -> 400 for Llama-2, 1024 otherwise
     eval_max_tok: int | None = None     # None -> 320 for Llama-2, 1024 otherwise
-    run_version: str = "v2"             # v1 = the 26 Sep Qwen run (3072-token prompt cut, 400 cap)
+    # v1 = the 26 Sep Qwen run (3072-token prompt cut, 400 cap); v2 = the 27 Sep run
+    # (old parser, repetition penalty 1.15; its stores are on fade). v3 = this code.
+    run_version: str = "v3"
     n_probes: int = 1                   # the paper's results used ~1 probe per question
+    # [FIX 2026-12] Qwen's model card asks for 1.0; Llama-2 ran at 1.15 (generation.py).
+    repetition_penalty: float | None = 1.0      # None -> keep generation.py's 1.15
+    pilot_n: int = 200                  # pilot checks after this many train pass-1 rows
+    test_dataset: str = "gsm8k_platinum"  # the main Qwen test set (nm_data.load_test)
     flag_budget: float | None = None    # None -> nm_pick_budget.py decides (Qwen)
     llama_flag_budget: float = 0.40     # what Llama-2 stage 3 shipped
     gh_token: str | None = None
@@ -171,16 +177,22 @@ def step(fn):
     return fn
 
 
-def with_push(run, store, cfg, body):
-    """Restore <run> from the branch, checkpoint it while `body` runs, push final."""
+def with_push(run, store, cfg, body, publish=None):
+    """Restore <run> from the branch, checkpoint it while `body` runs, push final.
+    publish=False keeps a finished store off main (e.g. shards that get merged)."""
     def _s(lane):
         NS.restore(run, store, cfg.gh_token)
-        pu = NS.Pusher(store, run, cfg.gh_token, cfg.push_minutes).start() if cfg.gh_token else None
+        pu = (NS.Pusher(store, run, cfg.gh_token, cfg.push_minutes, publish=publish).start()
+              if cfg.gh_token else None)
+        ok = False
         try:
             body(lane)
+            ok = True
         finally:
             if pu:
-                pu.stop()
+                # [FIX 2026-12] only a run that FINISHED is marked final (and copied
+                # to main); a stopped or crashed run just saves its checkpoint
+                pu.stop(final=ok)
     _s.__name__ = f"run[{run}]"
     return _s
 
@@ -210,13 +222,17 @@ def train_shard(cfg, k):
     run = f"nm_{cfg.tag}_train_s{k}"
     store = STORES / f"store_{run}"
     half = cfg.n_train // 2
+    env = {"FADE_DTYPE": cfg.dtype}
+    if cfg.repetition_penalty is not None:
+        env["FADE_REPETITION_PENALTY"] = str(cfg.repetition_penalty)
     def body(lane):
         py(lane, "kaggle_run.py",
            f"--retry-mode typed+neg --negatives 2 --store-dir {store} --run-name {run} "
            f"--n-problems {half} --eval-offset {k * half} --model {cfg.model} --iterations 1 "
-           f"--max-new-tokens {cfg.train_max_tok} --show-every 25 --secret-name {cfg.hf_secret}")
+           f"--max-new-tokens {cfg.train_max_tok} --show-every 25 --secret-name {cfg.hf_secret}",
+           env=env)
         mark(run)
-    return with_push(run, store, cfg, body)
+    return with_push(run, store, cfg, body, publish=False)   # the MERGED store goes to main
 
 
 def paths(cfg):
@@ -243,7 +259,8 @@ def prepare(cfg):
              "n_heldout": cfg.n_heldout, "n_test": cfg.n_test, "n_p1": cfg.n_p1,
              "p1_variant": cfg.p1_variant, "train_max_tok": cfg.train_max_tok,
              "eval_max_tok": cfg.eval_max_tok, "n_probes": cfg.n_probes,
-             "run_version": cfg.run_version}, indent=2))
+             "run_version": cfg.run_version, "repetition_penalty": cfg.repetition_penalty,
+             "test_dataset": cfg.test_dataset}, indent=2))
         if cfg.gh_token:
             NS.Pusher(P["train"], f"nm_{cfg.tag}_train", cfg.gh_token).push_now(final=True)
             NS.Pusher(P["ctc"], f"nm_{cfg.tag}_ctc", cfg.gh_token).push_now(final=True)
@@ -284,6 +301,8 @@ def chain(cfg, run, *, model, pool, ctc, split, offset, n, dataset="gsm8k",
     max_tok = 320 if model == LLAMA else cfg.eval_max_tok
     env = {"FADE_DTYPE": cfg.dtype if model != LLAMA else "fp16",
            "FADE_TEST_DATASET": dataset}
+    if model != LLAMA and cfg.repetition_penalty is not None:
+        env["FADE_REPETITION_PENALTY"] = str(cfg.repetition_penalty)
 
     def body(lane):
         b = budget if budget is not None else budget_of(cfg)
@@ -306,10 +325,17 @@ def chain(cfg, run, *, model, pool, ctc, split, offset, n, dataset="gsm8k",
     return with_push(run, store, cfg, body)
 
 
+DNAME = {"gsm8k": "gsm8k", "gsm8k_platinum": "platinum", "gsm_plus": "plus"}
+
+
+def dname_of(dataset):
+    return DNAME.get(dataset, "p1")
+
+
 def qwen_test_shard(cfg, k, dataset):
     P = paths(cfg)
-    dname = "gsm8k" if dataset == "gsm8k" else "p1"
-    n = cfg.n_test if dataset == "gsm8k" else cfg.n_p1
+    dname = dname_of(dataset)
+    n = cfg.n_test if dname in ("gsm8k", "platinum", "plus") else cfg.n_p1
     half = n // 2
     return chain(cfg, f"nm_{cfg.tag}_test_{dname}_s{k}", model=cfg.model, pool=P["train"],
                  ctc=P["ctc"] / "ctc2.joblib", split="test", offset=k * half, n=half,
@@ -394,9 +420,22 @@ def nb3_lanes(cfg):
     if cfg.dtype == "fp32":
         return [Lane("gpu01", "0,1", [ensure_prepared(cfg), qwen_test_shard(cfg, 0, "gsm8k"),
                                       qwen_test_shard(cfg, 1, "gsm8k")], env)]
-    return [Lane("gpu0", "0", [ensure_prepared(cfg), qwen_test_shard(cfg, 0, "gsm8k")], env),
+    return [Lane("gpu0", "0", [ensure_prepared(cfg), qwen_test_shard(cfg, 0, cfg.test_dataset)], env),
             Lane("gpu1", "1", [wait_for(f"nm_{cfg.tag}_prepare"),
-                               qwen_test_shard(cfg, 1, "gsm8k")], env)]
+                               qwen_test_shard(cfg, 1, cfg.test_dataset)], env)]
+
+
+def nb3b_lanes(cfg, with_p1=True, with_llama_p1=False):
+    """[FIX 2026-12] the second GPU session after the main test: the held-out
+    calibration run (GPU 0) and GSM-Symbolic P1 (GPU 1). Llama-2 on P1 needs both
+    GPUs, so it is a separate, optional session."""
+    env = {"FADE_DTYPE": cfg.dtype}
+    lanes = [Lane("gpu0", "0", [ensure_prepared(cfg), qwen_heldout(cfg)], env)]
+    if with_p1:
+        lanes.append(Lane("gpu1", "1", [wait_for(f"nm_{cfg.tag}_prepare"),
+                                        qwen_test_shard(cfg, 0, cfg.p1_variant),
+                                        qwen_test_shard(cfg, 1, cfg.p1_variant)], env))
+    return lanes
 
 
 def cfg_from_branch(gh_token, model_hint="Qwen/Qwen3.5-4B", **overrides):
@@ -470,45 +509,62 @@ def score_all(cfg, out="nm_reports", with_llama=True):
         for k in range(n_shards):
             d = STORES / f"store_{name}_s{k}"
             NS.restore(f"{name}_s{k}", d, g)
-            shards.append(d)
+            if (d / "results.jsonl").exists():
+                shards.append(d)
         dest = STORES / f"store_{name}"
+        if not shards:                         # [FIX 2026-12] not run yet -> skipped below
+            return dest
         NS.merge(shards, dest)
         return dest
 
-    # gold for GSM-Symbolic, written once
+    # gold files, written once. [FIX 2026-12] every non-GSM8K set is scored from its
+    # OWN gold (Platinum revised some answers), never from GSM8K test.
     p1_gold = STORES / f"{cfg.p1_variant}_gold.jsonl"
     L.sh(f"python -u nm_data.py --variant {cfg.p1_variant} --n {cfg.n_p1} --export {p1_gold}")
+    tds = getattr(cfg, "test_dataset", "gsm8k")
+    test_gold = None
+    if tds != "gsm8k":
+        test_gold = STORES / f"{tds}_gold.jsonl"
+        L.sh(f"python -u nm_data.py --test-set {tds} --n {cfg.n_test} --export {test_gold}")
+    tname = {"gsm8k": "GSM8K", "gsm8k_platinum": "GSM8K-Platinum", "gsm_plus": "GSM-Plus"}.get(tds, tds)
 
-    q_test = merged(f"nm_{cfg.tag}_test_gsm8k")
+    q_test = merged(f"nm_{cfg.tag}_test_{dname_of(tds)}")
     q_p1 = merged(f"nm_{cfg.tag}_test_p1")
     q_ho = STORES / f"store_nm_{cfg.tag}_heldout"
     NS.restore(f"nm_{cfg.tag}_heldout", q_ho, g)
     ctc_q = P["ctc"] / "ctc2.joblib"
-    jobs = [(f"{cfg.model.split('/')[-1]}|GSM8K", q_test, ctc_q, "--split test", q_ho, "none"),
-            (f"{cfg.model.split('/')[-1]}|GSM-Sym P1", q_p1, ctc_q,
-             f"--split test --gold-jsonl {p1_gold}", None, "template")]
+    mname = cfg.model.split('/')[-1]
+    jobs = [(f"{mname}|{tname}", q_test, ctc_q,
+             f"--split test --gold-jsonl {test_gold}" if test_gold else "--split test",
+             q_ho, "none", {"FADE_TEST_DATASET": tds}),
+            (f"{mname}|GSM-Sym P1", q_p1, ctc_q,
+             f"--split test --gold-jsonl {p1_gold}", None, "template",
+             {"FADE_TEST_DATASET": cfg.p1_variant})]
     if with_llama:
         l_test = STORES / "store_nm_llama2_test_gsm8k"
         l_p1 = STORES / "store_nm_llama2_test_p1"
         l_ho = STORES / "llama2_heldout"
-        NS.restore("nm_llama2_test_gsm8k", l_test, g)
-        NS.restore("nm_llama2_test_p1", l_p1, g)
+        # Llama-2 comparison stores: the ones re-run with this code if they exist,
+        # otherwise the Sep-2026 ones archived on fade (archive=True)
+        NS.restore("nm_llama2_test_gsm8k", l_test, g, archive=True)
+        NS.restore("nm_llama2_test_p1", l_p1, g, archive=True)
         if not l_ho.exists():
             NS.restore_dir(LLAMA_HELDOUT_DIR, l_ho, g)
         if not (STORES / "llama2_ctc").exists():
             NS.restore_dir(LLAMA_CTC_DIR, STORES / "llama2_ctc", g)
         ctc_l = STORES / "llama2_ctc" / "ctc2.joblib"
-        jobs = [("Llama-2-7B|GSM8K", l_test, ctc_l, "--split test", l_ho, "none"),
+        jobs = [("Llama-2-7B|GSM8K", l_test, ctc_l, "--split test", l_ho, "none",
+                 {"FADE_TEST_DATASET": "gsm8k"}),
                 ("Llama-2-7B|GSM-Sym P1", l_p1, ctc_l, f"--split test --gold-jsonl {p1_gold}",
-                 None, "template")] + jobs
-    for label, store, ctc, split_args, ho, cl in jobs:
+                 None, "template", {"FADE_TEST_DATASET": cfg.p1_variant})] + jobs
+    for label, store, ctc, split_args, ho, cl, jenv in jobs:
         if not (store / "results.jsonl").exists():
             print(f"  -- {label}: no store yet, skipped")
             continue
         launcher = os.environ.get("NM_LAUNCHER", "nm_patch.py")
-        L.sh(f"python -u {launcher} score_mpv.py --store {store} --ctc {ctc} {split_args}")
+        L.sh(f"python -u {launcher} score_mpv.py --store {store} --ctc {ctc} {split_args}", env=jenv)
         L.sh(f"python -u {launcher} score_baselines.py --store {store} {split_args} --label '{label}' "
-             f"--cluster {cl}" + (f" --heldout-store {ho}" if ho and ho.exists() else ""))
+             f"--cluster {cl}" + (f" --heldout-store {ho}" if ho and ho.exists() else ""), env=jenv)
         if (store / "baselines_report.json").exists():
             runs.append(f'--run "{label}={store}"')
     if runs:

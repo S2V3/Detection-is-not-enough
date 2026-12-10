@@ -1270,6 +1270,7 @@ def run_full(gen, manual, eval_problems, strategy_id, n_problems,
             category=cat_info, prompt_tokens=p_tok, gen_seconds=round(dt, 2),
             gen_tokens=res["num_tokens"], trace=trace, trace_scored=scored,
             hash_appended=res.get("hash_appended"),   # [AUDIT D34]
+            stop=res.get("stop"),                     # [FIX 2026-12] why generation stopped
             signals=comps.signals(), label=label.value,
             diagnosis=diag.ftype.value if diag else None,
             diagnosis_reason=diag.reason if diag else None,

@@ -334,11 +334,13 @@ if __name__ == "__main__":
     ap.add_argument("--variant", default="gsm_symbolic_p1", choices=sorted(VARIANTS))
     ap.add_argument("--n", type=int, default=400)
     ap.add_argument("--export", default=None, help="write a --gold-jsonl file here")
+    ap.add_argument("--test-set", default=None,
+                    help="gsm8k_platinum | gsm_plus | a GSM-Symbolic variant (overrides --variant)")
     a = ap.parse_args()
-    rows = load_symbolic(a.variant, a.n)
+    rows = load_test(a.test_set, a.n) if a.test_set else load_symbolic(a.variant, a.n)
     from extraction import extract_gold_checkpoints
     ck = [len(extract_gold_checkpoints(p["answer"])) for p in rows]
-    print(f"  templates covered: {len({p['template_id'] for p in rows})}")
+    print(f"  templates covered: {len({p.get('template_id') for p in rows})}")
     print(f"  checkpoints per solution: mean {sum(ck)/max(len(ck),1):.2f}, "
           f"zero on {sum(c == 0 for c in ck)}/{len(ck)}")
     print("  example:\n   Q:", rows[0]["question"][:200], "\n   A:", rows[0]["answer"][:300])
