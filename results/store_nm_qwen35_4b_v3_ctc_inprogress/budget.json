@@ -1,0 +1,72 @@
+{
+  "budget": 0.1,
+  "threshold": 0.3468981802371336,
+  "R_train": 0.3076923076923077,
+  "n_train_retries": 39,
+  "D_prior": 0.746,
+  "pi_star": 0.7079865673820995,
+  "pays": false,
+  "note": "NO budget has positive expected net at this R and D -- using the smallest budget so R and D are still measured. This is the break-even result.",
+  "table": [
+    {
+      "budget": 0.1,
+      "threshold": 0.3468981802371336,
+      "precision": 0.36,
+      "net": -18.333538461538463
+    },
+    {
+      "budget": 0.2,
+      "threshold": 0.2454541186858982,
+      "precision": 0.24,
+      "net": -49.31138461538462
+    },
+    {
+      "budget": 0.3,
+      "threshold": 0.20004500965848165,
+      "precision": 0.17333333333333334,
+      "net": -84.50399999999999
+    },
+    {
+      "budget": 0.4,
+      "threshold": 0.16488373532695622,
+      "precision": 0.15,
+      "net": -117.58923076923078
+    },
+    {
+      "budget": 0.5,
+      "threshold": 0.13951219945748825,
+      "precision": 0.124,
+      "net": -153.83553846153845
+    },
+    {
+      "budget": 0.6,
+      "threshold": 0.11535917368076427,
+      "precision": 0.11,
+      "net": -189.02815384615383
+    },
+    {
+      "budget": 0.7,
+      "threshold": 0.09743570967395135,
+      "precision": 0.09714285714285714,
+      "net": -225.27446153846154
+    },
+    {
+      "budget": 0.8,
+      "threshold": 0.08020978242921602,
+      "precision": 0.0875,
+      "net": -261.52076923076925
+    },
+    {
+      "budget": 0.9,
+      "threshold": 0.054834681547024054,
+      "precision": 0.08444444444444445,
+      "net": -295.6596923076923
+    },
+    {
+      "budget": 1.0,
+      "threshold": 0.003690321230273479,
+      "precision": 0.078,
+      "net": -331.906
+    }
+  ]
+}

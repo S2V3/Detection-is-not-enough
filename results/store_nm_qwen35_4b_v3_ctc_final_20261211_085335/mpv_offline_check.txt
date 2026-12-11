@@ -1,0 +1,4 @@
+  pass-1 traces 500   testable 404 (80.8%)
+  program prediction vs GOLD answer of the perturbed question:
+    correct traces: match   584  mismatch   170  abstain    6   -> P(pred == gold') = 0.775
+    wrong   traces: match     0  mismatch    48  abstain    0   -> P(pred == gold') = 0.000
