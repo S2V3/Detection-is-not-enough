@@ -155,3 +155,13 @@
 {"id": "p1_00155", "pass_": 1, "label": "GOOD", "correct": true, "diagnosis": null}
 {"id": "p1_00156", "pass_": 1, "label": "GOOD", "correct": true, "diagnosis": null}
 {"id": "p1_00157", "pass_": 1, "label": "GOOD", "correct": true, "diagnosis": null}
+{"id": "p1_00158", "pass_": 1, "label": "GOOD", "correct": true, "diagnosis": null}
+{"id": "p1_00159", "pass_": 1, "label": "GOOD", "correct": true, "diagnosis": null}
+{"id": "p1_00160", "pass_": 1, "label": "GOOD", "correct": true, "diagnosis": null}
+{"id": "p1_00161", "pass_": 1, "label": "GOOD", "correct": true, "diagnosis": null}
+{"id": "p1_00162", "pass_": 1, "label": "BAD_WRONG", "correct": false, "diagnosis": "AL"}
+{"id": "p1_00163", "pass_": 1, "label": "GOOD", "correct": true, "diagnosis": null}
+{"id": "p1_00164", "pass_": 1, "label": "BAD_WRONG", "correct": false, "diagnosis": "AL"}
+{"id": "p1_00165", "pass_": 1, "label": "GOOD", "correct": true, "diagnosis": null}
+{"id": "p1_00166", "pass_": 1, "label": "GOOD", "correct": true, "diagnosis": null}
+{"id": "p1_00167", "pass_": 1, "label": "MEDIUM_CORRECT", "correct": true, "diagnosis": null}
