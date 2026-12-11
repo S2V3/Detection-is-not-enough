@@ -1,0 +1,105 @@
+{
+  "strategy_id": 2,
+  "strategy_name": "few_shot",
+  "generation_version": "v5-hashline",
+  "embedding_backend": "minilm",
+  "retrieval": "3stage",
+  "model": "Qwen/Qwen3.5-4B",
+  "split": "train",
+  "retry_mode": "typed+neg",
+  "n_negatives": 2,
+  "exemplar_budget": 8,
+  "n_problems": 250,
+  "eval_offset": 0,
+  "eval_range": [
+    1,
+    250
+  ],
+  "pass1_correct": 231,
+  "pass1_accuracy": 0.924,
+  "final_correct": 236,
+  "final_accuracy": 0.944,
+  "recovered_by_retry": 5,
+  "pool_entries_from_retry": 5,
+  "final_pool_size": 163,
+  "pass1_diagnosis_distribution": {
+    "AL": 12,
+    "SM": 2,
+    "UNCLASSIFIED": 1,
+    "TR": 3,
+    "WP": 1
+  },
+  "extraction_diagnostics": {
+    "traces_with_hash": 250,
+    "hash_natively_emitted": 243,
+    "highE_but_wrong": 6,
+    "gold_in_trace_but_wrong": 5
+  },
+  "iterations": [
+    {
+      "iter": 1,
+      "MEDIUM": {
+        "retried": 4,
+        "transitions": {
+          "MEDIUM_WRONG": 2,
+          "GOOD": 1,
+          "BAD_WRONG": 1
+        },
+        "newly_correct": 1,
+        "pool_entries": 1,
+        "recovery_by_prior_diagnosis": {
+          "AL": 1
+        }
+      },
+      "BAD": {
+        "retried": 15,
+        "transitions": {
+          "BAD_WRONG": 10,
+          "GOOD": 4,
+          "MEDIUM_WRONG": 1
+        },
+        "newly_correct": 4,
+        "pool_entries": 4,
+        "recovery_by_prior_diagnosis": {
+          "SM": 2,
+          "TR": 2
+        }
+      },
+      "retry_worthiness_gap": -0.0167
+    }
+  ],
+  "per_category_accuracy": {
+    "counting": {
+      "correct": 99,
+      "total": 110,
+      "acc": 0.9
+    },
+    "logic": {
+      "correct": 5,
+      "total": 5,
+      "acc": 1.0
+    },
+    "monetary": {
+      "correct": 55,
+      "total": 57,
+      "acc": 0.9649
+    },
+    "rate": {
+      "correct": 15,
+      "total": 16,
+      "acc": 0.9375
+    },
+    "time": {
+      "correct": 57,
+      "total": 62,
+      "acc": 0.9194
+    }
+  },
+  "cost": {
+    "generations": 269,
+    "approx_tokens": 71598,
+    "sec_per_generation": 21.65,
+    "wall_seconds": 5824,
+    "projected_full_gsm8k_gpu_hours": 44.94
+  }
+}
