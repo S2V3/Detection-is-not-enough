@@ -1,0 +1,3 @@
+{"id": "p1_00251", "pass_": 1, "label": "BAD_WRONG", "correct": false, "diagnosis": "SM"}
+{"id": "p1_00252", "pass_": 1, "label": "BAD_WRONG", "correct": false, "diagnosis": "AL"}
+{"id": "p1_00253", "pass_": 1, "label": "MEDIUM_CORRECT", "correct": true, "diagnosis": null}
