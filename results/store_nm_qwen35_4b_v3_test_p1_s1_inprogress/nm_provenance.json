@@ -49,6 +49,40 @@
         "--secret-name",
         "HF_TOKEN"
       ]
+    },
+    {
+      "model": "Qwen/Qwen3.5-4B",
+      "dtype": "fp16",
+      "test_dataset": "gsm_symbolic_p1",
+      "settings": {
+        "model": "Qwen/Qwen3.5-4B",
+        "device_map": "single",
+        "quant": "none",
+        "dtype": "fp16",
+        "repetition_penalty": 1.15,
+        "loopguard": "line",
+        "test_dataset": "gsm_symbolic_p1"
+      },
+      "top_k_normalised": 50,
+      "chat_mode": false,
+      "enable_thinking": false,
+      "transformers": "5.27.1",
+      "torch": "2.11.0+cu130",
+      "script": "run_mpv.py",
+      "argv": [
+        "--store",
+        "/kaggle/working/stores/store_nm_qwen35_4b_v3_test_p1_s1",
+        "--pool-store",
+        "/kaggle/working/stores/store_nm_qwen35_4b_v3_train",
+        "--model",
+        "Qwen/Qwen3.5-4B",
+        "--n-probes",
+        "1",
+        "--max-new-tokens",
+        "1024",
+        "--secret-name",
+        "HF_TOKEN"
+      ]
     }
   ]
 }
