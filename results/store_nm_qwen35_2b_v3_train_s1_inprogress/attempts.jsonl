@@ -277,3 +277,14 @@
 {"id": "p1_00287", "iter": 1, "origin": "BAD", "label": "MEDIUM_CORRECT", "correct": true, "prev_diagnosis": "AL"}
 {"id": "p1_00303", "iter": 1, "origin": "BAD", "label": "BAD_WRONG", "correct": false, "prev_diagnosis": "AL"}
 {"id": "p1_00308", "iter": 1, "origin": "BAD", "label": "BAD_WRONG", "correct": false, "prev_diagnosis": "AL"}
+{"id": "p1_00311", "iter": 1, "origin": "BAD", "label": "BAD_WRONG", "correct": false, "prev_diagnosis": "AL"}
+{"id": "p1_00312", "iter": 1, "origin": "BAD", "label": "GOOD", "correct": true, "prev_diagnosis": "AL"}
+{"id": "p1_00316", "iter": 1, "origin": "BAD", "label": "BAD_WRONG", "correct": false, "prev_diagnosis": "AL"}
+{"id": "p1_00320", "iter": 1, "origin": "BAD", "label": "GOOD", "correct": true, "prev_diagnosis": "NR"}
+{"id": "p1_00329", "iter": 1, "origin": "BAD", "label": "MEDIUM_CORRECT", "correct": true, "prev_diagnosis": "AL"}
+{"id": "p1_00335", "iter": 1, "origin": "BAD", "label": "MEDIUM_CORRECT", "correct": true, "prev_diagnosis": "NR"}
+{"id": "p1_00338", "iter": 1, "origin": "BAD", "label": "BAD_WRONG", "correct": false, "prev_diagnosis": "AL"}
+{"id": "p1_00343", "iter": 1, "origin": "BAD", "label": "BAD_WRONG", "correct": false, "prev_diagnosis": "TR"}
+{"id": "p1_00345", "iter": 1, "origin": "BAD", "label": "BAD_WRONG", "correct": false, "prev_diagnosis": "AL"}
+{"id": "p1_00347", "iter": 1, "origin": "BAD", "label": "BAD_WRONG", "correct": false, "prev_diagnosis": "WP"}
+{"id": "p1_00351", "iter": 1, "origin": "BAD", "label": "BAD_WRONG", "correct": false, "prev_diagnosis": "AL"}
