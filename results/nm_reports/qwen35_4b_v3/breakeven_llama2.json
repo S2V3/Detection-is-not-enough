@@ -1,0 +1,28 @@
+{
+  "label": "Llama-2-7B|GSM8K",
+  "n_test": 400,
+  "auroc_test": 0.7638062347753692,
+  "b_test": 0.7175,
+  "prediction": "/kaggle/working/stores/llama2_prediction.json",
+  "P1_shipped": {
+    "t": 0.683,
+    "predicted": 19.0,
+    "pi95": [
+      4,
+      35
+    ],
+    "observed": 3,
+    "pass": false
+  },
+  "P3": {
+    "predicted": "repair-limited",
+    "observed": "repair-limited",
+    "test": {
+      "ceiling": 287.0,
+      "repair_loss": 255.1111111111111,
+      "detection_loss": 28.888888888888886,
+      "regime": "repair-limited"
+    },
+    "pass": true
+  }
+}
