@@ -1,0 +1,10 @@
+{
+  "shards": [
+    "store_nm_qwen35_2b_v3_train_s0",
+    "store_nm_qwen35_2b_v3_train_s1"
+  ],
+  "lines": {
+    "store_nm_qwen35_2b_v3_train_s0": 882,
+    "store_nm_qwen35_2b_v3_train_s1": 875
+  }
+}
