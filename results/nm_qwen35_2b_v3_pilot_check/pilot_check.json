@@ -1,0 +1,100 @@
+{
+  "source": [
+    "/kaggle/working/stores/store_nm_qwen35_2b_v3_train_s0",
+    "/kaggle/working/stores/store_nm_qwen35_2b_v3_train_s1"
+  ],
+  "arms": {
+    "train_run": {
+      "n": 200,
+      "accuracy": 0.74,
+      "accuracy_ci95": [
+        0.6750912860870691,
+        0.795862631072137
+      ],
+      "parse_rate": 1.0,
+      "answer_source": {
+        "hash_line": 187,
+        "appended": 13
+      },
+      "hash_appended_rate": 0.065,
+      "think_leaks": 0,
+      "zero_equation_traces": 6,
+      "stop_reasons": {
+        "answer": 187,
+        "cap": 10,
+        "loopguard": 3
+      },
+      "cap_rate": 0.05,
+      "loopguard_rate": 0.015,
+      "n_wrong": 52,
+      "gold_in_wrong_trace": 12,
+      "gold_in_wrong_share": 0.23076923076923078,
+      "failure_types": {
+        "WP": 12,
+        "TR": 4,
+        "AL": 30,
+        "SM": 2,
+        "UNCLASSIFIED": 1,
+        "CE": 1,
+        "NR": 2
+      },
+      "failure_type_by_stop": {
+        "WP|answer": 11,
+        "TR|cap": 3,
+        "AL|answer": 24,
+        "AL|cap": 6,
+        "SM|answer": 2,
+        "UNCLASSIFIED|answer": 1,
+        "WP|loopguard": 1,
+        "CE|answer": 1,
+        "TR|loopguard": 1,
+        "NR|loopguard": 1,
+        "NR|answer": 1
+      },
+      "prompt_tokens_max": 3587,
+      "sec_per_gen": 18.021306532663317,
+      "tokens_median": 267,
+      "tokens_p95": 742,
+      "probe": {
+        "n": 194,
+        "testable": 0.7164948453608248,
+        "p_match_correct": 0.7027027027027027,
+        "n_correct": 222,
+        "p_match_wrong": 0.0,
+        "n_wrong": 56,
+        "gap": 0.7027027027027027
+      },
+      "projected_hours_per_lane": {
+        "train shard (250 q + ~25% retried)": 1.7,
+        "test shard (200 q + retries + 1 probe)": 2.1
+      },
+      "checks": {
+        "parse_rate": [
+          true,
+          ">= 0.98"
+        ],
+        "cap_rate": [
+          true,
+          "<= 0.08"
+        ],
+        "think_leaks": [
+          true,
+          "<= 0"
+        ],
+        "gold_in_wrong_share": [
+          true,
+          "<= 0.25"
+        ],
+        "probe_testable": [
+          true,
+          ">= 0.55"
+        ],
+        "probe_fidelity_gap": [
+          true,
+          ">= 0.4"
+        ]
+      },
+      "verdict": "GO"
+    }
+  }
+}
