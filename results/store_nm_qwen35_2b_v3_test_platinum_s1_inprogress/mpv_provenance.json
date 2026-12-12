@@ -1,0 +1,14 @@
+{
+  "pool_size": 262,
+  "pool_fp": "dde75d6618dc",
+  "n_seeds": 40,
+  "seeds_fp": "fbf8ae6fb928",
+  "retrieval": "3stage",
+  "strategy": 2,
+  "exemplar_budget": 8,
+  "max_new_tokens": 1024,
+  "model": "Qwen/Qwen3.5-2B",
+  "exemplar_mode": "natural",
+  "fewshot_temperature": 0.7,
+  "decode_seed": 0
+}
