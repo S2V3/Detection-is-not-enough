@@ -1,0 +1,50 @@
+{
+  "status": "pass1_complete_retries_pending",
+  "n_problems": 250,
+  "pass1_correct": 193,
+  "pass1_accuracy": 0.772,
+  "final_correct": 193,
+  "final_accuracy": 0.772,
+  "recovered_by_retry": 0,
+  "final_pool_size": 120,
+  "iterations": [],
+  "model": "Qwen/Qwen3.5-2B",
+  "split": "train",
+  "retry_mode": "typed+neg",
+  "pass1_diagnosis_distribution": {
+    "SM": 2,
+    "AL": 35,
+    "CE": 1,
+    "TR": 5,
+    "WP": 11,
+    "NR": 2,
+    "UNCLASSIFIED": 1
+  },
+  "per_category_accuracy": {
+    "time": {
+      "correct": 44,
+      "total": 67,
+      "acc": 0.6567164179104478
+    },
+    "counting": {
+      "correct": 91,
+      "total": 106,
+      "acc": 0.8584905660377359
+    },
+    "monetary": {
+      "correct": 43,
+      "total": 60,
+      "acc": 0.7166666666666667
+    },
+    "logic": {
+      "correct": 5,
+      "total": 5,
+      "acc": 1.0
+    },
+    "rate": {
+      "correct": 10,
+      "total": 12,
+      "acc": 0.8333333333333334
+    }
+  }
+}
