@@ -1,0 +1,122 @@
+{
+  "stages": [
+    {
+      "model": "Qwen/Qwen3.5-2B",
+      "dtype": "fp16",
+      "test_dataset": "gsm8k_platinum",
+      "settings": {
+        "model": "Qwen/Qwen3.5-2B",
+        "device_map": "single",
+        "quant": "none",
+        "dtype": "fp16",
+        "repetition_penalty": 1.15,
+        "loopguard": "line",
+        "test_dataset": "gsm8k_platinum"
+      },
+      "top_k_normalised": 50,
+      "chat_mode": false,
+      "enable_thinking": false,
+      "transformers": "5.27.1",
+      "torch": "2.11.0+cu130",
+      "script": "run_ctc_validate.py",
+      "argv": [
+        "--ctc",
+        "/kaggle/working/stores/nm_qwen35_2b_v3_ctc/ctc2.joblib",
+        "--pool-store",
+        "/kaggle/working/stores/store_nm_qwen35_2b_v3_train",
+        "--store-dir",
+        "/kaggle/working/stores/store_nm_qwen35_2b_v3_test_platinum_s1",
+        "--n-problems",
+        "200",
+        "--split",
+        "test",
+        "--eval-offset",
+        "200",
+        "--no-score",
+        "--threshold",
+        "0.3349",
+        "--type-conf-gate",
+        "0.5",
+        "--retry-flagged",
+        "--retrieval",
+        "3stage",
+        "--model",
+        "Qwen/Qwen3.5-2B",
+        "--max-new-tokens",
+        "1024",
+        "--show-every",
+        "25",
+        "--secret-name",
+        "HF_TOKEN"
+      ]
+    },
+    {
+      "model": "Qwen/Qwen3.5-2B",
+      "dtype": "fp16",
+      "test_dataset": "gsm8k_platinum",
+      "settings": {
+        "model": "Qwen/Qwen3.5-2B",
+        "device_map": "single",
+        "quant": "none",
+        "dtype": "fp16",
+        "repetition_penalty": 1.15,
+        "loopguard": "line",
+        "test_dataset": "gsm8k_platinum"
+      },
+      "top_k_normalised": 50,
+      "chat_mode": false,
+      "enable_thinking": false,
+      "transformers": "5.27.1",
+      "torch": "2.11.0+cu130",
+      "script": "run_mpv.py",
+      "argv": [
+        "--store",
+        "/kaggle/working/stores/store_nm_qwen35_2b_v3_test_platinum_s1",
+        "--pool-store",
+        "/kaggle/working/stores/store_nm_qwen35_2b_v3_train",
+        "--model",
+        "Qwen/Qwen3.5-2B",
+        "--n-probes",
+        "1",
+        "--max-new-tokens",
+        "1024",
+        "--secret-name",
+        "HF_TOKEN"
+      ]
+    },
+    {
+      "model": "Qwen/Qwen3.5-2B",
+      "dtype": "fp16",
+      "test_dataset": "gsm8k_platinum",
+      "settings": {
+        "model": "Qwen/Qwen3.5-2B",
+        "device_map": "single",
+        "quant": "none",
+        "dtype": "fp16",
+        "repetition_penalty": 1.15,
+        "loopguard": "line",
+        "test_dataset": "gsm8k_platinum"
+      },
+      "top_k_normalised": 50,
+      "chat_mode": false,
+      "enable_thinking": false,
+      "transformers": "5.27.1",
+      "torch": "2.11.0+cu130",
+      "script": "run_baselines.py",
+      "argv": [
+        "--store",
+        "/kaggle/working/stores/store_nm_qwen35_2b_v3_test_platinum_s1",
+        "--pool-store",
+        "/kaggle/working/stores/store_nm_qwen35_2b_v3_train",
+        "--model",
+        "Qwen/Qwen3.5-2B",
+        "--arms",
+        "resample,generic",
+        "--max-new-tokens",
+        "1024",
+        "--secret-name",
+        "HF_TOKEN"
+      ]
+    }
+  ]
+}
