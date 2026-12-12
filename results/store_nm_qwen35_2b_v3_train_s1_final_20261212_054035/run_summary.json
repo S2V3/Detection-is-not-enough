@@ -1,0 +1,114 @@
+{
+  "strategy_id": 2,
+  "strategy_name": "few_shot",
+  "generation_version": "v5-hashline",
+  "embedding_backend": "minilm",
+  "retrieval": "3stage",
+  "model": "Qwen/Qwen3.5-2B",
+  "split": "train",
+  "retry_mode": "typed+neg",
+  "n_negatives": 2,
+  "exemplar_budget": 8,
+  "n_problems": 250,
+  "eval_offset": 250,
+  "eval_range": [
+    251,
+    500
+  ],
+  "pass1_correct": 193,
+  "pass1_accuracy": 0.772,
+  "final_correct": 214,
+  "final_accuracy": 0.856,
+  "recovered_by_retry": 21,
+  "pool_entries_from_retry": 11,
+  "final_pool_size": 131,
+  "pass1_diagnosis_distribution": {
+    "SM": 2,
+    "AL": 35,
+    "CE": 1,
+    "TR": 5,
+    "WP": 11,
+    "NR": 2,
+    "UNCLASSIFIED": 1
+  },
+  "extraction_diagnostics": {
+    "traces_with_hash": 250,
+    "hash_natively_emitted": 237,
+    "highE_but_wrong": 14,
+    "gold_in_trace_but_wrong": 14
+  },
+  "iterations": [
+    {
+      "iter": 1,
+      "MEDIUM": {
+        "retried": 13,
+        "transitions": {
+          "MEDIUM_WRONG": 3,
+          "BAD_WRONG": 4,
+          "GOOD": 5,
+          "MEDIUM_CORRECT": 1
+        },
+        "newly_correct": 6,
+        "pool_entries": 5,
+        "recovery_by_prior_diagnosis": {
+          "WP": 3,
+          "AL": 3
+        }
+      },
+      "BAD": {
+        "retried": 44,
+        "transitions": {
+          "MEDIUM_WRONG": 4,
+          "BAD_WRONG": 25,
+          "MEDIUM_CORRECT": 9,
+          "GOOD": 6
+        },
+        "newly_correct": 15,
+        "pool_entries": 6,
+        "recovery_by_prior_diagnosis": {
+          "AL": 8,
+          "CE": 1,
+          "NR": 2,
+          "SM": 1,
+          "TR": 1,
+          "WP": 2
+        }
+      },
+      "retry_worthiness_gap": 0.1206
+    }
+  ],
+  "per_category_accuracy": {
+    "counting": {
+      "correct": 91,
+      "total": 106,
+      "acc": 0.8585
+    },
+    "logic": {
+      "correct": 5,
+      "total": 5,
+      "acc": 1.0
+    },
+    "monetary": {
+      "correct": 43,
+      "total": 60,
+      "acc": 0.7167
+    },
+    "rate": {
+      "correct": 10,
+      "total": 12,
+      "acc": 0.8333
+    },
+    "time": {
+      "correct": 44,
+      "total": 67,
+      "acc": 0.6567
+    }
+  },
+  "cost": {
+    "generations": 176,
+    "approx_tokens": 61024,
+    "sec_per_generation": 20.02,
+    "wall_seconds": 3524,
+    "projected_full_gsm8k_gpu_hours": 41.56
+  }
+}
