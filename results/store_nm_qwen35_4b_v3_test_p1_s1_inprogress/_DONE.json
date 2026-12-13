@@ -1,4 +1,7 @@
 {
- "finished": "2026-12-12 15:31:39",
- "run": "nm_qwen35_4b_v3_test_p1_s1"
+ "finished": "2026-12-13 04:31:04",
+ "healed_from": [
+  "store_nm_qwen35_4b_v3_test_p1_s1_final_20261212_153139",
+  "store_nm_qwen35_4b_v3_test_p1_s1_inprogress"
+ ]
 }
