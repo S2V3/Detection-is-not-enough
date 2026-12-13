@@ -1,0 +1,629 @@
+{
+  "cells": {
+    "Qwen3.5-4B GSM8K-Platinum": {
+      "gate": {
+        "typed | flagged | replace (no gate)": {
+          "retried": 50,
+          "fixed": 12,
+          "broke": 4,
+          "net": 8,
+          "ci95": [
+            1,
+            16
+          ]
+        },
+        "typed | flagged | replace if the probe supports the retry": {
+          "retried": 2,
+          "fixed": 2,
+          "broke": 0,
+          "net": 2,
+          "ci95": [
+            0,
+            5
+          ]
+        },
+        "typed | flagged | replace unless the probe supports pass-1": {
+          "retried": 32,
+          "fixed": 11,
+          "broke": 4,
+          "net": 7,
+          "ci95": [
+            0,
+            15
+          ]
+        },
+        "generic | flagged | replace (no gate)": {
+          "retried": 50,
+          "fixed": 12,
+          "broke": 3,
+          "net": 9,
+          "ci95": [
+            2,
+            17
+          ]
+        },
+        "generic | flagged | replace if the probe supports the retry": {
+          "retried": 2,
+          "fixed": 2,
+          "broke": 0,
+          "net": 2,
+          "ci95": [
+            0,
+            5
+          ]
+        },
+        "generic | flagged | replace unless the probe supports pass-1": {
+          "retried": 32,
+          "fixed": 12,
+          "broke": 2,
+          "net": 10,
+          "ci95": [
+            3,
+            17
+          ]
+        },
+        "generic | every question | pass-1 refuted and retry supported": {
+          "retried": 2,
+          "fixed": 2,
+          "broke": 0,
+          "net": 2,
+          "ci95": [
+            0,
+            5
+          ]
+        },
+        "_coverage": {
+          "questions_with_probes": 339,
+          "n": 400
+        }
+      },
+      "damage": {
+        "n_flagged_with_both": 50,
+        "correct": {
+          "n": 34,
+          "typed_broke": 4,
+          "generic_broke": 3,
+          "typed_only": 3,
+          "generic_only": 2,
+          "mcnemar_p": 1.0
+        },
+        "wrong": {
+          "n": 16,
+          "typed_fixed": 12,
+          "generic_fixed": 12,
+          "typed_only": 1,
+          "generic_only": 1,
+          "mcnemar_p": 1.0
+        },
+        "typed_breaks_by_cure_type": {
+          "AL": 3,
+          "WP": 1
+        },
+        "typed_breaks_with_prefill": 4,
+        "typed_breaks_how": {
+          "typed retry gave a different wrong answer": 4
+        },
+        "probe_supported_pass1_among_typed_breaks": 0
+      },
+      "regime": {
+        "typed (shipped)": {
+          "test": {
+            "R": 0.75,
+            "D": 0.11764705882352941,
+            "precision": 0.32,
+            "breakeven_precision": 0.13559322033898305,
+            "n_wrong_flagged": 16,
+            "n_right_flagged": 34
+          },
+          "observed": {
+            "retried": 50,
+            "fixed": 12,
+            "broke": 4,
+            "net": 8,
+            "ci95": [
+              1,
+              16
+            ]
+          },
+          "split_half_sign_accuracy": 0.9568527918781726,
+          "split_half_n": 394,
+          "rule_on_full_test": "gain"
+        },
+        "generic": {
+          "test": {
+            "R": 0.75,
+            "D": 0.08823529411764706,
+            "precision": 0.32,
+            "breakeven_precision": 0.10526315789473685,
+            "n_wrong_flagged": 16,
+            "n_right_flagged": 34
+          },
+          "observed": {
+            "retried": 50,
+            "fixed": 12,
+            "broke": 3,
+            "net": 9,
+            "ci95": [
+              2,
+              17
+            ]
+          },
+          "split_half_sign_accuracy": 0.9974489795918368,
+          "split_half_n": 392,
+          "rule_on_full_test": "gain",
+          "heldout": {
+            "R": 0.25,
+            "D": 0.0,
+            "precision": 0.2222222222222222,
+            "breakeven_precision": 0.0,
+            "n_wrong_flagged": 4,
+            "n_right_flagged": 14
+          },
+          "heldout_prediction": "gain",
+          "heldout_prediction_correct": true
+        }
+      },
+      "placebo": {
+        "n": 400,
+        "arms": {
+          "generic (no instruction)": {
+            "broke": 7,
+            "of_correct": 370,
+            "fixed": 18,
+            "of_wrong": 30
+          },
+          "told wrong": {
+            "broke": 5,
+            "of_correct": 370,
+            "fixed": 17,
+            "of_wrong": 30
+          },
+          "typed, random type": {
+            "broke": 23,
+            "of_correct": 370,
+            "fixed": 24,
+            "of_wrong": 30
+          },
+          "typed, true type": {
+            "broke": 18,
+            "of_correct": 370,
+            "fixed": 18,
+            "of_wrong": 30
+          }
+        },
+        "pairs": {
+          "generic (no instruction) -> told wrong": {
+            "extra_breaks": 1,
+            "fewer_breaks": 3,
+            "p": 0.625
+          },
+          "told wrong -> typed, random type": {
+            "extra_breaks": 22,
+            "fewer_breaks": 4,
+            "p": 0.0005335211753845215
+          },
+          "typed, random type -> typed, true type": {
+            "extra_breaks": 11,
+            "fewer_breaks": 16,
+            "p": 0.44206833839416504
+          }
+        }
+      }
+    },
+    "Qwen3.5-4B GSM-Sym P1": {
+      "gate": {
+        "typed | flagged | replace (no gate)": {
+          "retried": 127,
+          "fixed": 20,
+          "broke": 26,
+          "net": -6,
+          "ci95": [
+            -19,
+            7
+          ]
+        },
+        "typed | flagged | replace if the probe supports the retry": {
+          "retried": 9,
+          "fixed": 4,
+          "broke": 2,
+          "net": 2,
+          "ci95": [
+            -3,
+            7
+          ]
+        },
+        "typed | flagged | replace unless the probe supports pass-1": {
+          "retried": 102,
+          "fixed": 19,
+          "broke": 21,
+          "net": -2,
+          "ci95": [
+            -14,
+            10
+          ]
+        },
+        "generic | flagged | replace (no gate)": {
+          "retried": 127,
+          "fixed": 16,
+          "broke": 12,
+          "net": 4,
+          "ci95": [
+            -6,
+            14
+          ]
+        },
+        "generic | flagged | replace if the probe supports the retry": {
+          "retried": 4,
+          "fixed": 3,
+          "broke": 0,
+          "net": 3,
+          "ci95": [
+            0,
+            7
+          ]
+        },
+        "generic | flagged | replace unless the probe supports pass-1": {
+          "retried": 102,
+          "fixed": 15,
+          "broke": 10,
+          "net": 5,
+          "ci95": [
+            -5,
+            15
+          ]
+        },
+        "generic | every question | pass-1 refuted and retry supported": {
+          "retried": 6,
+          "fixed": 4,
+          "broke": 1,
+          "net": 3,
+          "ci95": [
+            -1,
+            7
+          ]
+        },
+        "_coverage": {
+          "questions_with_probes": 318,
+          "n": 400
+        }
+      },
+      "damage": {
+        "n_flagged_with_both": 127,
+        "correct": {
+          "n": 85,
+          "typed_broke": 26,
+          "generic_broke": 12,
+          "typed_only": 16,
+          "generic_only": 2,
+          "mcnemar_p": 0.001312255859375
+        },
+        "wrong": {
+          "n": 42,
+          "typed_fixed": 20,
+          "generic_fixed": 16,
+          "typed_only": 9,
+          "generic_only": 5,
+          "mcnemar_p": 0.4239501953125
+        },
+        "typed_breaks_by_cure_type": {
+          "AL": 25,
+          "TR": 1
+        },
+        "typed_breaks_with_prefill": 25,
+        "typed_breaks_how": {
+          "typed retry gave a different wrong answer": 24,
+          "symbolic repair changed the number": 2
+        },
+        "probe_supported_pass1_among_typed_breaks": 5
+      },
+      "regime": {
+        "typed (shipped)": {
+          "test": {
+            "R": 0.47619047619047616,
+            "D": 0.3058823529411765,
+            "precision": 0.33070866141732286,
+            "breakeven_precision": 0.3911174785100287,
+            "n_wrong_flagged": 42,
+            "n_right_flagged": 85
+          },
+          "observed": {
+            "retried": 127,
+            "fixed": 20,
+            "broke": 26,
+            "net": -6,
+            "ci95": [
+              -19,
+              7
+            ]
+          },
+          "split_half_sign_accuracy": 0.6239782016348774,
+          "split_half_n": 367,
+          "rule_on_full_test": "loss"
+        },
+        "generic": {
+          "test": {
+            "R": 0.38095238095238093,
+            "D": 0.1411764705882353,
+            "precision": 0.33070866141732286,
+            "breakeven_precision": 0.2703862660944206,
+            "n_wrong_flagged": 42,
+            "n_right_flagged": 85
+          },
+          "observed": {
+            "retried": 127,
+            "fixed": 16,
+            "broke": 12,
+            "net": 4,
+            "ci95": [
+              -6,
+              14
+            ]
+          },
+          "split_half_sign_accuracy": 0.6107954545454546,
+          "split_half_n": 352,
+          "rule_on_full_test": "gain"
+        }
+      }
+    },
+    "Qwen3.5-2B GSM8K-Platinum": {
+      "gate": {
+        "typed | flagged | replace (no gate)": {
+          "retried": 157,
+          "fixed": 31,
+          "broke": 38,
+          "net": -7,
+          "ci95": [
+            -23,
+            9
+          ]
+        },
+        "typed | flagged | replace if the probe supports the retry": {
+          "retried": 13,
+          "fixed": 10,
+          "broke": 1,
+          "net": 9,
+          "ci95": [
+            3,
+            16
+          ]
+        },
+        "typed | flagged | replace unless the probe supports pass-1": {
+          "retried": 133,
+          "fixed": 30,
+          "broke": 31,
+          "net": -1,
+          "ci95": [
+            -16,
+            14
+          ]
+        },
+        "generic | flagged | replace (no gate)": {
+          "retried": 157,
+          "fixed": 29,
+          "broke": 22,
+          "net": 7,
+          "ci95": [
+            -7,
+            21
+          ]
+        },
+        "generic | flagged | replace if the probe supports the retry": {
+          "retried": 12,
+          "fixed": 7,
+          "broke": 2,
+          "net": 5,
+          "ci95": [
+            0,
+            11
+          ]
+        },
+        "generic | flagged | replace unless the probe supports pass-1": {
+          "retried": 133,
+          "fixed": 28,
+          "broke": 18,
+          "net": 10,
+          "ci95": [
+            -3,
+            24
+          ]
+        },
+        "generic | every question | pass-1 refuted and retry supported": {
+          "retried": 16,
+          "fixed": 12,
+          "broke": 1,
+          "net": 11,
+          "ci95": [
+            4,
+            18
+          ]
+        },
+        "_coverage": {
+          "questions_with_probes": 311,
+          "n": 400
+        }
+      },
+      "damage": {
+        "n_flagged_with_both": 157,
+        "correct": {
+          "n": 83,
+          "typed_broke": 38,
+          "generic_broke": 22,
+          "typed_only": 22,
+          "generic_only": 6,
+          "mcnemar_p": 0.0037191659212112427
+        },
+        "wrong": {
+          "n": 74,
+          "typed_fixed": 31,
+          "generic_fixed": 29,
+          "typed_only": 14,
+          "generic_only": 12,
+          "mcnemar_p": 0.8450189828872681
+        },
+        "typed_breaks_by_cure_type": {
+          "WP": 5,
+          "AL": 26,
+          "GENERIC(gated)": 5,
+          "NR": 1,
+          "TR": 1
+        },
+        "typed_breaks_with_prefill": 32,
+        "typed_breaks_how": {
+          "typed retry gave a different wrong answer": 36,
+          "symbolic repair changed the number": 2
+        },
+        "probe_supported_pass1_among_typed_breaks": 7
+      },
+      "regime": {
+        "typed (shipped)": {
+          "test": {
+            "R": 0.4189189189189189,
+            "D": 0.4578313253012048,
+            "precision": 0.4713375796178344,
+            "breakeven_precision": 0.5221912720519962,
+            "n_wrong_flagged": 74,
+            "n_right_flagged": 83
+          },
+          "observed": {
+            "retried": 157,
+            "fixed": 31,
+            "broke": 38,
+            "net": -7,
+            "ci95": [
+              -23,
+              9
+            ]
+          },
+          "split_half_sign_accuracy": 0.6685082872928176,
+          "split_half_n": 362,
+          "rule_on_full_test": "loss"
+        },
+        "generic": {
+          "test": {
+            "R": 0.3918918918918919,
+            "D": 0.26506024096385544,
+            "precision": 0.4713375796178344,
+            "breakeven_precision": 0.4034696406443619,
+            "n_wrong_flagged": 74,
+            "n_right_flagged": 83
+          },
+          "observed": {
+            "retried": 157,
+            "fixed": 29,
+            "broke": 22,
+            "net": 7,
+            "ci95": [
+              -7,
+              21
+            ]
+          },
+          "split_half_sign_accuracy": 0.6826666666666666,
+          "split_half_n": 375,
+          "rule_on_full_test": "gain",
+          "heldout": {
+            "R": 0.36363636363636365,
+            "D": 0.2222222222222222,
+            "precision": 0.55,
+            "breakeven_precision": 0.3793103448275862,
+            "n_wrong_flagged": 11,
+            "n_right_flagged": 9
+          },
+          "heldout_prediction": "gain",
+          "heldout_prediction_correct": true
+        }
+      }
+    }
+  },
+  "damage_pooled": {
+    "typed_only_breaks": 41,
+    "generic_only_breaks": 10,
+    "p": 1.4737715885004832e-05,
+    "typed_only_fixes": 24,
+    "generic_only_fixes": 18,
+    "p_fixes": 0.44079906734259566
+  },
+  "uplift": {
+    "Qwen3.5-4B GSM8K-Platinum": {
+      "n": 400,
+      "per_question_rule": {
+        "retried": 386,
+        "net": 10,
+        "ci95": [
+          1,
+          20
+        ]
+      },
+      "global_threshold": {
+        "retried": 267,
+        "net": 12,
+        "ci95": [
+          3,
+          21
+        ]
+      },
+      "difference": {
+        "net": -2,
+        "ci95": [
+          -6,
+          2
+        ]
+      },
+      "oracle_ceiling": 18
+    },
+    "Qwen3.5-4B GSM-Sym P1": {
+      "n": 400,
+      "per_question_rule": {
+        "retried": 294,
+        "net": 5,
+        "ci95": [
+          -7,
+          16
+        ]
+      },
+      "global_threshold": {
+        "retried": 396,
+        "net": 10,
+        "ci95": [
+          -4,
+          24
+        ]
+      },
+      "difference": {
+        "net": -5,
+        "ci95": [
+          -13,
+          3
+        ]
+      },
+      "oracle_ceiling": 30
+    },
+    "Qwen3.5-2B GSM8K-Platinum": {
+      "n": 400,
+      "per_question_rule": {
+        "retried": 200,
+        "net": 3,
+        "ci95": [
+          -10,
+          16
+        ]
+      },
+      "global_threshold": {
+        "retried": 129,
+        "net": 2,
+        "ci95": [
+          -11,
+          15
+        ]
+      },
+      "difference": {
+        "net": 1,
+        "ci95": [
+          -8,
+          10
+        ]
+      },
+      "oracle_ceiling": 40
+    },
+    "_note": "retry arm cg; 5-fold cross-fitting over all cells' test and held-out rows; a row is only ever scored by models fitted without it"
+  }
+}
