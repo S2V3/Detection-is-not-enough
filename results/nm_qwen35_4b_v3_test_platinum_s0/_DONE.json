@@ -1,4 +1,9 @@
 {
- "finished": "2026-12-11 14:43:54",
- "run": "nm_qwen35_4b_v3_test_platinum_s0"
+ "finished": "2026-12-13 04:30:53",
+ "healed_from": [
+  "store_nm_qwen35_4b_v3_test_platinum_s0_final_20261212_214724",
+  "store_nm_qwen35_4b_v3_test_platinum_s0_inprogress",
+  "store_nm_qwen35_4b_v3_test_platinum_s0_final_20261212_171507",
+  "store_nm_qwen35_4b_v3_test_platinum_s0_final_20261211_144354"
+ ]
 }
