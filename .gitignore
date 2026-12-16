@@ -6,3 +6,4 @@ src/store/
 store/
 stores/
 *.joblib
+results/gsm8k_test_original.jsonl
