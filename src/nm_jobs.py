@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -76,11 +77,15 @@ class Cfg:
     repetition_penalty: float | None = 1.0      # None -> keep generation.py's 1.15
     pilot_n: int = 200                  # pilot checks after this many train pass-1 rows
     test_dataset: str = "gsm8k_platinum"  # the main Qwen test set (nm_data.load_test)
+    # [FIX 2026-12b] pre-registered order: held-out BEFORE test. The held-out run
+    # measures b, R, D; nm_breakeven.py predicts the test gain and fixes the test
+    # threshold t* (prediction.json, pushed with the detector) before the test runs.
+    heldout_first: bool = False
     flag_budget: float | None = None    # None -> nm_pick_budget.py decides (Qwen)
     llama_flag_budget: float = 0.40     # what Llama-2 stage 3 shipped
     gh_token: str | None = None
     hf_secret: str = "HF_TOKEN"
-    push_minutes: int = 10
+    push_minutes: int = 5               # [FIX 2026-12b] was 10
 
     def __post_init__(self):
         legacy = "llama-2" in self.model.lower()
@@ -130,9 +135,23 @@ class Lane(threading.Thread):
 
     def sh(self, cmd, env=None, quiet_prefixes=()):
         env_ = dict(self.env); env_.update(env or {})
+        if NS.BROKEN.is_set():
+            raise RuntimeError("GitHub saving is broken -- not starting " + cmd[:80])
         self.say(f"$ {cmd}")
         p = subprocess.Popen(cmd, shell=True, cwd=REPO, env=env_, text=True,
-                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=1)
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=1,
+                             start_new_session=True)
+
+        def _watch():           # [FIX 2026-12b] stop the GPU job if saving is broken
+            while p.poll() is None:
+                if NS.BROKEN.wait(10):
+                    self.say("!! GitHub saving broken -- stopping this job")
+                    try:                    # the whole group: shell, python, and its children
+                        os.killpg(p.pid, 15)
+                    except Exception:
+                        p.terminate()
+                    return
+        threading.Thread(target=_watch, daemon=True).start()
         for ln in p.stdout:
             ln = ln.rstrip()
             self.log.write(ln + "\n")
@@ -177,22 +196,41 @@ def step(fn):
     return fn
 
 
+def need_token(cfg):
+    """[FIX 2026-12b] GPU work never runs without GitHub saving (set NM_ALLOW_NO_GH=1
+    to override for a local test)."""
+    if not cfg.gh_token and os.environ.get("NM_ALLOW_NO_GH") != "1":
+        raise RuntimeError("no GitHub token: refusing to run a GPU job that could not resume")
+
+
 def with_push(run, store, cfg, body, publish=None):
     """Restore <run> from the branch, checkpoint it while `body` runs, push final.
+    A store that already carries the _DONE marker is skipped (no model load).
     publish=False keeps a finished store off main (e.g. shards that get merged)."""
     def _s(lane):
+        need_token(cfg)
         NS.restore(run, store, cfg.gh_token)
+        if NS.is_done(store):
+            lane.say(f"{run}: already finished (restored from GitHub) -- skipped")
+            mark(run)
+            return
         pu = (NS.Pusher(store, run, cfg.gh_token, cfg.push_minutes, publish=publish).start()
               if cfg.gh_token else None)
         ok = False
         try:
             body(lane)
             ok = True
+            NS.mark_done(store, run=run)
         finally:
             if pu:
                 # [FIX 2026-12] only a run that FINISHED is marked final (and copied
                 # to main); a stopped or crashed run just saves its checkpoint
-                pu.stop(final=ok)
+                saved = pu.stop(final=ok)
+                lane.say(f"{run}: GitHub save {'ok' if saved or not ok else '!! FAILED'}"
+                         f" -- {NS.STATUS.get(run, '')}")
+                if ok and not saved:
+                    raise RuntimeError(f"{run} finished but its final save to GitHub failed; "
+                                       "re-run the cell to retry the save (nothing is regenerated)")
     _s.__name__ = f"run[{run}]"
     return _s
 
@@ -244,8 +282,20 @@ def prepare(cfg):
     """CPU: merge the two train shards, train the detector, pick the budget,
     and run the executor-fidelity check. Pushes the merged store and the detector."""
     def _s(lane):
+        need_token(cfg)
         P = paths(cfg)
+        # [FIX 2026-12b] a new session: if prepare already finished, restore it and skip
+        NS.restore(f"nm_{cfg.tag}_ctc", P["ctc"], cfg.gh_token)
+        if NS.is_done(P["ctc"]) and (P["ctc"] / "ctc2.joblib").exists():
+            NS.restore(f"nm_{cfg.tag}_train", P["train"], cfg.gh_token)
+            mark(f"nm_{cfg.tag}_prepare")
+            lane.say("prepare already finished (restored from GitHub) -- skipped")
+            lane.say("PREPARE DONE -- the test notebook can start now")
+            return
         shards = [STORES / f"store_nm_{cfg.tag}_train_s{k}" for k in (0, 1)]
+        for k, d in enumerate(shards):
+            if NS.jsonl_lines(d) == 0:
+                NS.restore(f"nm_{cfg.tag}_train_s{k}", d, cfg.gh_token)
         NS.merge(shards, P["train"])
         P["ctc"].mkdir(parents=True, exist_ok=True)
         lane.sh(f"python -u ctc_data.py --stores {P['train']} --out {P['ctc']}/ctc_dataset.jsonl")
@@ -260,12 +310,17 @@ def prepare(cfg):
              "p1_variant": cfg.p1_variant, "train_max_tok": cfg.train_max_tok,
              "eval_max_tok": cfg.eval_max_tok, "n_probes": cfg.n_probes,
              "run_version": cfg.run_version, "repetition_penalty": cfg.repetition_penalty,
-             "test_dataset": cfg.test_dataset}, indent=2))
+             "test_dataset": cfg.test_dataset, "heldout_first": cfg.heldout_first}, indent=2))
+        NS.mark_done(P["train"], run=f"nm_{cfg.tag}_train")
+        NS.mark_done(P["ctc"], run=f"nm_{cfg.tag}_ctc")
         if cfg.gh_token:
-            NS.Pusher(P["train"], f"nm_{cfg.tag}_train", cfg.gh_token).push_now(final=True)
-            NS.Pusher(P["ctc"], f"nm_{cfg.tag}_ctc", cfg.gh_token).push_now(final=True)
+            # train first: the ctc store's _DONE marker means "everything is saved"
+            for d, nm in ((P["train"], f"nm_{cfg.tag}_train"), (P["ctc"], f"nm_{cfg.tag}_ctc")):
+                if not NS.Pusher(d, nm, cfg.gh_token).push_now(final=True):
+                    raise RuntimeError(f"prepare finished but saving {nm} to GitHub failed -- "
+                                       "re-run the cell (prepare is CPU only and takes minutes)")
         mark(f"nm_{cfg.tag}_prepare")
-        lane.say("PREPARE DONE -- NB3 (Qwen GSM8K test) can start now")
+        lane.say("PREPARE DONE -- the test notebook can start now")
     _s.__name__ = "prepare"
     return _s
 
@@ -278,8 +333,9 @@ def ensure_prepared(cfg):
             NS.restore(f"nm_{cfg.tag}_ctc", P["ctc"], cfg.gh_token)
         if NS.jsonl_lines(P["train"]) == 0:
             NS.restore(f"nm_{cfg.tag}_train", P["train"], cfg.gh_token)
-        if not (P["ctc"] / "ctc2.joblib").exists():
-            raise RuntimeError("no detector on the branch yet -- wait for NB1 'PREPARE DONE'")
+        if not (P["ctc"] / "ctc2.joblib").exists() or not NS.is_done(P["ctc"]):
+            raise RuntimeError("the train run has not finished on GitHub yet -- run the train "
+                               "notebook until it prints PREPARE DONE, then this one")
         mark(f"nm_{cfg.tag}_prepare")
     _s.__name__ = "ensure_prepared"
     return _s
@@ -296,7 +352,7 @@ def budget_of(cfg):
 # chains
 # =============================================================================
 def chain(cfg, run, *, model, pool, ctc, split, offset, n, dataset="gsm8k",
-          budget=None, score=False, probes=True, baselines=True):
+          budget=None, score=False, probes=True, baselines=True, use_prediction=False):
     store = STORES / f"store_{run}"
     max_tok = 320 if model == LLAMA else cfg.eval_max_tok
     env = {"FADE_DTYPE": cfg.dtype if model != LLAMA else "fp16",
@@ -306,11 +362,20 @@ def chain(cfg, run, *, model, pool, ctc, split, offset, n, dataset="gsm8k",
 
     def body(lane):
         b = budget if budget is not None else budget_of(cfg)
-        lane.say(f"{run}: split={split} dataset={dataset} offset={offset} n={n} budget={b}")
+        cut = f"--flag-budget {b}"
+        if use_prediction:
+            pr = paths(cfg)["ctc"] / "prediction.json"
+            if not pr.exists():
+                raise RuntimeError("no prediction.json: run the held-out notebook first "
+                                   "(it fixes the test threshold before the test runs)")
+            t = json.load(open(pr))["t_star"]
+            cut = f"--threshold {t}"
+            b = f"pre-registered t*={t:.3f}"
+        lane.say(f"{run}: split={split} dataset={dataset} offset={offset} n={n} cut={b}")
         py(lane, "run_ctc_validate.py",
            f"--ctc {ctc} --pool-store {pool} --store-dir {store} --n-problems {n} "
            f"--split {split} --eval-offset {offset} {'' if score else '--no-score'} "
-           f"--flag-budget {b} --type-conf-gate 0.5 --retry-flagged --retrieval 3stage "
+           f"{cut} --type-conf-gate 0.5 --retry-flagged --retrieval 3stage "
            f"--model {model} --max-new-tokens {max_tok} --show-every 25 "
            f"--secret-name {cfg.hf_secret}", env=env)
         if probes:
@@ -339,7 +404,7 @@ def qwen_test_shard(cfg, k, dataset):
     half = n // 2
     return chain(cfg, f"nm_{cfg.tag}_test_{dname}_s{k}", model=cfg.model, pool=P["train"],
                  ctc=P["ctc"] / "ctc2.joblib", split="test", offset=k * half, n=half,
-                 dataset=dataset)
+                 dataset=dataset, use_prediction=cfg.heldout_first)
 
 
 def qwen_heldout(cfg):
@@ -347,6 +412,279 @@ def qwen_heldout(cfg):
     return chain(cfg, f"nm_{cfg.tag}_heldout", model=cfg.model, pool=P["train"],
                  ctc=P["ctc"] / "ctc2.joblib", split="train", offset=cfg.n_train,
                  n=cfg.n_heldout, score=True, probes=False)
+
+
+def redo_resample(cfg, run):
+    """[FIX 2026-12b] Regenerate the resample baseline of a FINISHED store whose
+    resample rows were written with pass-1's own seed (identical traces). Touches
+    only stores marked _DONE, so it never races a notebook still writing one."""
+    store = STORES / f"store_{run}"
+
+    def _s(lane):
+        need_token(cfg)
+        NS.restore(run, store, cfg.gh_token)
+        if not NS.is_done(store):
+            lane.say(f"{run}: not finished on GitHub yet -- skipped (run this again later)")
+            return
+        bl = store / "baselines.jsonl"
+        rows = [json.loads(l) for l in open(bl)] if bl.exists() else []
+        res = [d for d in rows if d.get("arm") == "resample"]
+        n_q = sum(1 for l in open(store / "results.jsonl") if l.strip())
+        stale = [d for d in res if d.get("seed_scheme") != "per_arm_v2"]
+        if not stale and len(res) >= n_q:
+            lane.say(f"{run}: resample baseline already correct -- skipped")
+            return
+        lane.say(f"{run}: {len(stale)} old resample rows -> regenerating")
+        pool = paths(cfg)["train"] if "llama" not in run else STORES / "llama2_pool"
+        if NS.jsonl_lines(pool) == 0:
+            NS.restore(f"nm_{cfg.tag}_train", pool, cfg.gh_token)
+        model = cfg.model
+        dataset = cfg.test_dataset if "_platinum" in run or "_gsm8k" in run or "_plus" in run \
+            else (cfg.p1_variant if "_p1" in run else "gsm8k")
+        env = {"FADE_DTYPE": cfg.dtype, "FADE_TEST_DATASET": dataset}
+        if cfg.repetition_penalty is not None:
+            env["FADE_REPETITION_PENALTY"] = str(cfg.repetition_penalty)
+        pu = NS.Pusher(store, run, cfg.gh_token, cfg.push_minutes).start()
+        ok = False
+        try:
+            py(lane, "run_baselines.py",
+               f"--store {store} --pool-store {pool} --model {model} --arms resample "
+               f"--max-new-tokens {cfg.eval_max_tok} --secret-name {cfg.hf_secret}", env=env)
+            ok = True
+        finally:
+            saved = pu.stop(final=ok)
+            lane.say(f"{run}: GitHub save {'ok' if saved else '!! FAILED'} -- {NS.STATUS.get(run, '')}")
+            if ok and not saved:
+                raise RuntimeError(f"{run}: final save failed; re-run the cell")
+        heal_store(cfg, run)(lane)           # [FIX 2026-12c] keep rows other notebooks saved
+    _s.__name__ = f"redo_resample[{run}]"
+    return _s
+
+
+def fix_resample_lanes(cfg):
+    t = cfg.tag
+    d = dname_of(cfg.test_dataset)
+    return [Lane("gpu0", "0", [redo_resample(cfg, f"nm_{t}_test_{d}_s0"),
+                               redo_resample(cfg, f"nm_{t}_test_p1_s0"),
+                               redo_resample(cfg, f"nm_{t}_heldout")], {"FADE_DTYPE": cfg.dtype}),
+            Lane("gpu1", "1", [redo_resample(cfg, f"nm_{t}_test_{d}_s1"),
+                               redo_resample(cfg, f"nm_{t}_test_p1_s1")], {"FADE_DTYPE": cfg.dtype})]
+
+
+def placebo_step(cfg, run, arms="typed_true,typed_random,told_wrong"):
+    """[v2] Feedback placebo on a FINISHED test shard (run_placebo.py). Writes
+    <store>/placebo.jsonl and saves it with the store; resumes per (id, arm)."""
+    store = STORES / f"store_{run}"
+
+    def _s(lane):
+        need_token(cfg)
+        NS.restore(run, store, cfg.gh_token)
+        if not NS.is_done(store):
+            lane.say(f"{run}: not finished on GitHub yet -- skipped (run this again later)")
+            return
+        pl = store / "placebo.jsonl"
+        have = sum(1 for l in open(pl) if l.strip()) if pl.exists() else 0
+        want = sum(1 for l in open(store / "results.jsonl") if l.strip()) * len(arms.split(","))
+        if have >= want:
+            lane.say(f"{run}: placebo already complete ({have} rows) -- skipped")
+            return
+        pool = paths(cfg)["train"]
+        if NS.jsonl_lines(pool) == 0:
+            NS.restore(f"nm_{cfg.tag}_train", pool, cfg.gh_token)
+        dataset = cfg.p1_variant if "_p1" in run else cfg.test_dataset
+        env = {"FADE_DTYPE": cfg.dtype, "FADE_TEST_DATASET": dataset}
+        if cfg.repetition_penalty is not None:
+            env["FADE_REPETITION_PENALTY"] = str(cfg.repetition_penalty)
+        pu = NS.Pusher(store, run, cfg.gh_token, cfg.push_minutes).start()
+        ok = False
+        try:
+            py(lane, "run_placebo.py",
+               f"--store {store} --pool-store {pool} --model {cfg.model} --arms {arms} "
+               f"--max-new-tokens {cfg.eval_max_tok} --secret-name {cfg.hf_secret}", env=env)
+            ok = True
+        finally:
+            saved = pu.stop(final=ok)
+            lane.say(f"{run}: GitHub save {'ok' if saved else '!! FAILED'} -- {NS.STATUS.get(run, '')}")
+            if ok and not saved:
+                raise RuntimeError(f"{run}: final save failed; re-run the cell")
+        # another notebook may have saved this store meanwhile (the resample fix):
+        # merge every snapshot so neither save replaces the other's rows
+        heal_store(cfg, run)(lane)
+        lane.say(f"{run}: PLACEBO DONE")
+    _s.__name__ = f"placebo[{run}]"
+    return _s
+
+
+def heal_store(cfg, run):
+    """[FIX 2026-12c] Rebuild one store from EVERY snapshot of it on the results
+    branch. Two notebooks that wrote the same store at once (the resample fix and
+    the placebo, run in parallel) each saved their own copy, and the later save
+    replaced the other's rows on main. Here every *.jsonl is the union over all
+    snapshots (keyed as in nm_store.DEDUP_KEYS); a resample row made with the fixed
+    seed wins over an old one. Then the store is marked finished, saved and
+    published to main again. CPU only, nothing is generated."""
+    def _s(lane):
+        need_token(cfg)
+        with NS._LOCK:
+            clone = NS._clone(cfg.gh_token, refresh=True)
+            snaps = sorted(NS._find_in(clone, prefix=f"store_{run}_"),
+                           key=lambda d: -NS.jsonl_lines(d))
+        if not snaps:
+            lane.say(f"{run}: nothing on GitHub -- skipped")
+            return
+        dest = STORES / f"store_{run}"
+        shutil.rmtree(dest, ignore_errors=True)
+        shutil.copytree(snaps[0], dest)
+        names = sorted({f.name for d in snaps for f in d.glob("*.jsonl")})
+        before = {nm: sum(1 for l in open(dest / nm) if l.strip()) if (dest / nm).exists() else 0
+                  for nm in names}
+        for nm in names:
+            keyf = NS.DEDUP_KEYS.get(nm) or (lambda d: json.dumps(d, sort_keys=True))
+            rows, order = {}, []
+            for d in snaps:
+                f = d / nm
+                if not f.exists():
+                    continue
+                for ln in open(f, errors="replace"):
+                    if not ln.strip():
+                        continue
+                    try:
+                        r = json.loads(ln)
+                    except Exception:
+                        continue
+                    k = keyf(r)
+                    if k not in rows:
+                        rows[k] = r; order.append(k)
+                    elif (nm == "baselines.jsonl" and r.get("arm") == "resample"
+                          and r.get("seed_scheme") == "per_arm_v2"
+                          and rows[k].get("seed_scheme") != "per_arm_v2"):
+                        rows[k] = r
+            with open(dest / nm, "w") as out:
+                for k in order:
+                    out.write(json.dumps(rows[k]) + "\n")
+        for d in snaps[1:]:                  # json files only one snapshot has
+            for f in d.iterdir():
+                if f.is_file() and not f.name.endswith(".jsonl") and not (dest / f.name).exists():
+                    shutil.copy2(f, dest / f.name)
+        after = {nm: sum(1 for l in open(dest / nm) if l.strip()) for nm in names}
+        bl = [json.loads(l) for l in open(dest / "baselines.jsonl")] if (dest / "baselines.jsonl").exists() else []
+        n_res = sum(1 for r in bl if r.get("arm") == "resample")
+        lane.say(f"{run}: merged {len(snaps)} snapshots | " +
+                 ", ".join(f"{nm} {before[nm]}->{after[nm]}" for nm in names if before[nm] != after[nm])
+                 + f" | resample rows {n_res}")
+        NS.mark_done(dest, healed_from=[d.name for d in snaps])
+        if not NS.Pusher(dest, run, cfg.gh_token).push_now(final=True):
+            raise RuntimeError(f"{run}: saving the merged store failed -- re-run the cell")
+        lane.say(f"{run}: HEALED and saved")
+    _s.__name__ = f"heal[{run}]"
+    return _s
+
+
+def heal_lanes(cfg):
+    t, d = cfg.tag, dname_of(cfg.test_dataset)
+    runs = [f"nm_{t}_test_{d}_s0", f"nm_{t}_test_{d}_s1", f"nm_{t}_test_p1_s0",
+            f"nm_{t}_test_p1_s1", f"nm_{t}_heldout"]
+    return [Lane("cpu", "", [heal_store(cfg, r) for r in runs], {})]
+
+
+def placebo_lanes(cfg, which="test"):
+    """[v2] One test shard per T4. which: "test" (the model's main test set) or "p1"."""
+    d = "p1" if which == "p1" else dname_of(cfg.test_dataset)
+    return [Lane(f"gpu{k}", str(k), [placebo_step(cfg, f"nm_{cfg.tag}_test_{d}_s{k}")],
+                 {"FADE_DTYPE": cfg.dtype}) for k in (0, 1)]
+
+
+def v2_cells(cfg):
+    """[v2] Restore + merge this model's finished stores and export gold. Returns
+    nm_v2.py --cell specs. CPU only."""
+    g = cfg.gh_token
+    STORES.mkdir(parents=True, exist_ok=True)
+    mname = cfg.model.split("/")[-1]
+    specs = []
+
+    def merged(name):
+        shards = []
+        for k in range(2):
+            d = STORES / f"store_{name}_s{k}"
+            NS.restore(f"{name}_s{k}", d, g)
+            if (d / "results.jsonl").exists():
+                if not NS.is_done(d):
+                    print(f"  -- {name}_s{k}: still running on GitHub; using what is saved so far")
+                shards.append(d)
+        dest = STORES / f"store_{name}"
+        if shards:
+            NS.merge(shards, dest)
+        return dest
+    tds = getattr(cfg, "test_dataset", "gsm8k")
+    tname = {"gsm8k": "GSM8K", "gsm8k_platinum": "GSM8K-Platinum", "gsm_plus": "GSM-Plus"}.get(tds, tds)
+    test_gold = STORES / f"{tds}_gold.jsonl"
+    p1_gold = STORES / f"{cfg.p1_variant}_gold.jsonl"
+    if not test_gold.exists():
+        stream(f"python -u nm_data.py --test-set {tds} --n {cfg.n_test} --export {test_gold}")
+    if not p1_gold.exists():
+        stream(f"python -u nm_data.py --variant {cfg.p1_variant} --n {cfg.n_p1} --export {p1_gold}")
+    ho = STORES / f"store_nm_{cfg.tag}_heldout"
+    NS.restore(f"nm_{cfg.tag}_heldout", ho, g)
+    q_test = merged(f"nm_{cfg.tag}_test_{dname_of(tds)}")
+    q_p1 = merged(f"nm_{cfg.tag}_test_p1")
+    if (q_test / "results.jsonl").exists():
+        specs.append(f"{mname} {tname}={q_test},{test_gold}," + (str(ho) if (ho / "results.jsonl").exists() else ""))
+    if (q_p1 / "results.jsonl").exists():
+        specs.append(f"{mname} GSM-Sym P1={q_p1},{p1_gold},")
+    return specs
+
+
+def v2_analysis(cfgs, out="nm_reports/v2"):
+    """[v2] Analyses 1, 2, 3, 5 (and 4 where placebo.jsonl exists) over every
+    model's cells -> WORK/out/v2_report.md + .json. CPU only."""
+    specs = []
+    for c in cfgs:
+        specs += v2_cells(c)
+    if not specs:
+        raise SystemExit("no finished test store found on GitHub")
+    dest = WORK / out
+    args = " ".join(f'--cell "{s}"' for s in specs)
+    rc = stream(f"python -u nm_v2.py --out {dest} {args}")
+    if rc:
+        raise RuntimeError(f"nm_v2.py exited {rc}")
+    return dest
+
+
+def predict_step(cfg):
+    """[FIX 2026-12b] After the held-out run: predict the test gain and fix t*.
+    Pushed with the detector BEFORE any test row exists (heldout_first)."""
+    def _s(lane):
+        need_token(cfg)
+        P = paths(cfg)
+        ho = STORES / f"store_nm_{cfg.tag}_heldout"
+        if NS.jsonl_lines(ho) == 0:
+            NS.restore(f"nm_{cfg.tag}_heldout", ho, cfg.gh_token)
+        if (P["ctc"] / "prediction.json").exists():
+            lane.say("prediction.json already exists -- kept (a prediction is made once)")
+            return
+        shipped = "" if cfg.heldout_first else \
+            f"--shipped-threshold {json.load(open(P['ctc'] / 'budget.json'))['threshold']}"
+        lane.sh(f"python -u nm_breakeven.py predict --heldout {ho} --n-test {cfg.n_test} "
+                f"{shipped} --out {P['ctc']}/prediction.json")
+        if not NS.Pusher(P["ctc"], f"nm_{cfg.tag}_ctc", cfg.gh_token).push_now(final=True):
+            raise RuntimeError("saving prediction.json to GitHub failed -- re-run the cell")
+        mark(f"nm_{cfg.tag}_prediction")
+        lane.say("PREDICTION SAVED -- the test notebook can start now")
+    _s.__name__ = "predict"
+    return _s
+
+
+def ensure_prediction(cfg):
+    def _s(lane):
+        P = paths(cfg)
+        if not (P["ctc"] / "prediction.json").exists():
+            NS.restore(f"nm_{cfg.tag}_ctc", P["ctc"], cfg.gh_token)
+        if not (P["ctc"] / "prediction.json").exists():
+            raise RuntimeError("this model runs held-out FIRST: run its held-out notebook "
+                               "(fade_qwen2b_heldout_kaggle) until it prints PREDICTION SAVED, then this one")
+        mark(f"nm_{cfg.tag}_prediction")
+    _s.__name__ = "ensure_prediction"
+    return _s
 
 
 # =============================================================================
@@ -420,9 +758,10 @@ def nb3_lanes(cfg):
     if cfg.dtype == "fp32":
         return [Lane("gpu01", "0,1", [ensure_prepared(cfg), qwen_test_shard(cfg, 0, "gsm8k"),
                                       qwen_test_shard(cfg, 1, "gsm8k")], env)]
-    return [Lane("gpu0", "0", [ensure_prepared(cfg), qwen_test_shard(cfg, 0, cfg.test_dataset)], env),
-            Lane("gpu1", "1", [wait_for(f"nm_{cfg.tag}_prepare"),
-                               qwen_test_shard(cfg, 1, cfg.test_dataset)], env)]
+    first = [ensure_prepared(cfg)] + ([ensure_prediction(cfg)] if cfg.heldout_first else [])
+    gate = f"nm_{cfg.tag}_prediction" if cfg.heldout_first else f"nm_{cfg.tag}_prepare"
+    return [Lane("gpu0", "0", first + [qwen_test_shard(cfg, 0, cfg.test_dataset)], env),
+            Lane("gpu1", "1", [wait_for(gate), qwen_test_shard(cfg, 1, cfg.test_dataset)], env)]
 
 
 def nb3b_lanes(cfg, with_p1=True, with_llama_p1=False):
@@ -430,7 +769,7 @@ def nb3b_lanes(cfg, with_p1=True, with_llama_p1=False):
     calibration run (GPU 0) and GSM-Symbolic P1 (GPU 1). Llama-2 on P1 needs both
     GPUs, so it is a separate, optional session."""
     env = {"FADE_DTYPE": cfg.dtype}
-    lanes = [Lane("gpu0", "0", [ensure_prepared(cfg), qwen_heldout(cfg)], env)]
+    lanes = [Lane("gpu0", "0", [ensure_prepared(cfg), qwen_heldout(cfg), predict_step(cfg)], env)]
     if with_p1:
         lanes.append(Lane("gpu1", "1", [wait_for(f"nm_{cfg.tag}_prepare"),
                                         qwen_test_shard(cfg, 0, cfg.p1_variant),
@@ -447,8 +786,9 @@ def cfg_from_branch(gh_token, model_hint="Qwen/Qwen3.5-4B", **overrides):
     STORES.mkdir(parents=True, exist_ok=True)
     if not (d / "nm_cfg.json").exists():
         NS.restore(f"nm_{tag}_ctc", d, gh_token)
-    if not (d / "nm_cfg.json").exists():
-        raise SystemExit(f"no nm_cfg.json for {model_hint} on the branch -- has NB1 printed PREPARE DONE?")
+    if not (d / "nm_cfg.json").exists() or not NS.is_done(d):
+        raise SystemExit(f"the {model_hint} train run has not finished on GitHub yet -- run "
+                         "its train notebook until it prints PREPARE DONE, then this notebook")
     blob = json.load(open(d / "nm_cfg.json"))
     fields = {f.name for f in dataclasses.fields(Cfg)}
     blob = {k: v for k, v in blob.items() if k in fields}
@@ -569,4 +909,40 @@ def score_all(cfg, out="nm_reports", with_llama=True):
             runs.append(f'--run "{label}={store}"')
     if runs:
         L.sh(f"python -u nm_tables.py --out {WORK / out} " + " ".join(runs))
+    # [FIX 2026-12b] the break-even rule as a prediction: held-out -> test, per cell
+    (WORK / out).mkdir(parents=True, exist_ok=True)
+    pred = P["ctc"] / "prediction.json"
+    if not pred.exists() and (q_ho / "results.jsonl").exists() and (P["ctc"] / "budget.json").exists():
+        # a run that did not pre-register (the 4B): predict from its held-out run at
+        # the threshold its test actually used -- still held-out data only
+        L.sh(f"python -u nm_breakeven.py predict --heldout {q_ho} --n-test {cfg.n_test} "
+             f"--shipped-threshold {json.load(open(P['ctc'] / 'budget.json'))['threshold']} "
+             f"--out {pred}")
+    gold_arg = f"--gold-jsonl {test_gold}" if test_gold else ""
+    if pred.exists() and (q_test / "results.jsonl").exists():
+        L.sh(f"python -u nm_breakeven.py check --prediction {pred} --test {q_test} {gold_arg} "
+             f"--label '{mname}|{tname}' --out {WORK / out}/breakeven_{cfg.tag}.json",
+             env={"FADE_TEST_DATASET": tds})
+    elif not pred.exists():
+        print(f"  -- break-even check for {mname}: no prediction.json yet (run the held-out notebook)")
+    if with_llama and (l_test / "results.jsonl").exists() and (l_ho / "results.jsonl").exists():
+        thr = json.loads(open(l_test / "results.jsonl").readline()).get("threshold")
+        L.sh(f"python -u nm_breakeven.py predict --heldout {l_ho} --n-test "
+             f"{sum(1 for _ in open(l_test / 'results.jsonl'))} --shipped-threshold {thr} "
+             f"--out {STORES}/llama2_prediction.json")
+        L.sh(f"python -u nm_breakeven.py check --prediction {STORES}/llama2_prediction.json "
+             f"--test {l_test} --label 'Llama-2-7B|GSM8K' --out {WORK / out}/breakeven_llama2.json",
+             env={"FADE_TEST_DATASET": "gsm8k"})
     return WORK / out
+
+
+def breakeven_cells(report_dirs, out):
+    """One table over every cell's break-even check (P1..P4)."""
+    reps = sorted({str(p) for d in report_dirs for p in Path(d).glob("breakeven_*.json")})
+    if not reps:
+        print("  no break-even checks yet")
+        return None
+    out = Path(out)
+    subprocess.run(f"python -u nm_breakeven.py cells --reports {' '.join(reps)} --out {out}",
+                   shell=True, cwd=REPO)
+    return out

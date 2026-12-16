@@ -1323,14 +1323,16 @@ def run_full(gen, manual, eval_problems, strategy_id, n_problems,
         if show_every and (i % show_every == 0 or i == len(problems)):
             _show_batch_report(
                 batch_rows, i - len(batch_rows) + 1, len(problems),
-                {"correct": pass1_correct, "seen": i, "pool": len(pool),
+                # [FIX 2026-12b] counts of THIS session only: on a resume `i` also
+                # counts the restored questions, which made accuracy read 5%
+                {"correct": pass1_correct, "seen": n_gen, "pool": len(pool),
                  "medium": len(medium), "bad": len(bad),
                  "gold_present_wrong": dx_goldpresent_wrong,
-                 "nohash_total": i - dx_has_hash})
+                 "nohash_total": n_gen - dx_has_hash})
             batch_rows = []
         elif i % 10 == 0 or i == len(problems):
             print(f"  pass1 {i}/{len(problems)} | pool={len(pool)} "
-                  f"medium={len(medium)} bad={len(bad)} correct={pass1_correct}")
+                  f"medium={len(medium)} bad={len(bad)} correct={pass1_correct}/{n_gen} this session")
 
     # ---- [AUDIT D29] REBUILD AGGREGATES FROM results.jsonl, not from this
     # session's loop. diag_dist / per_cat / dx_* are only incremented inside the

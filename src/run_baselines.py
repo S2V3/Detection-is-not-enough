@@ -47,6 +47,7 @@ import kaggle_run as K
 from extraction import extract_final_answer
 
 ARMS = ("resample", "generic")
+SEED_SCHEME = "per_arm_v2"          # [FIX 2026-12b]
 
 
 def fingerprint(exs) -> str:
@@ -87,12 +88,27 @@ def main():
     out_path = Path(a.out) if a.out else root / "baselines.jsonl"
     done = set()
     if out_path.exists():
+        # [FIX 2026-12b] resample rows written before the per-arm seed (no
+        # "seed_scheme") reused pass-1's own sampling seed, so they REPRODUCED the
+        # pass-1 trace (373/400 identical on the Qwen Platinum run). They are moved
+        # to baselines_stale_resample.jsonl and generated again.
+        keep, stale = [], []
         for ln in open(out_path):
             try:
                 d = json.loads(ln)
-                done.add((d["id"], d["arm"]))
             except Exception:
-                pass
+                continue
+            if d.get("arm") == "resample" and d.get("seed_scheme") != SEED_SCHEME:
+                stale.append(ln)
+            else:
+                keep.append(ln)
+                done.add((d["id"], d["arm"]))
+        if stale:
+            with open(root / "baselines_stale_resample.jsonl", "a") as fs:
+                fs.writelines(x if x.endswith("\n") else x + "\n" for x in stale)
+            out_path.write_text("".join(x if x.endswith("\n") else x + "\n" for x in keep))
+            print(f"  {len(stale)} old resample rows (pass-1's seed, not a new sample) "
+                  f"moved to baselines_stale_resample.jsonl -- regenerating them")
     todo = [(r, arm) for r in rows for arm in arms if (r["id"], arm) not in done]
     print("=" * 74)
     print(f"  BASELINES over {len(rows)} rows of {root.name} | arms {arms}")
@@ -150,14 +166,20 @@ def main():
     for i, (r, arm) in enumerate(todo, 1):
         q = r["question"]
         ts = time.time()
-        # reproducible sampling: one seed per (question, arm)
-        torch.manual_seed(zlib.crc32(f"{r['id']}|{arm}".encode()) & 0x7FFFFFFF)
+        # reproducible sampling: one seed per (question, arm). [FIX 2026-12b] it is
+        # PASSED to generate(): generation.py otherwise seeds from (question, draw 0),
+        # which in a new process is exactly pass-1's seed -> the same trace again.
+        arm_seed = zlib.crc32(f"{getattr(K.config, 'DECODE_SEED', 0)}|{r['id']}|{arm}|resample-v2"
+                              .encode()) & 0x7FFFFFFF
+        torch.manual_seed(arm_seed)
         if arm == "resample":
             g = gen.generate(q, a.strategy, manual_exemplars=seeds, pool_exemplars=pool,
                              category_info=cat.categorize(q),
                              max_new_tokens=a.max_new_tokens,
-                             return_logprobs=False, knn_fn=knn)
-            trace, meta = g["trace"], {"hash_appended": g.get("hash_appended")}
+                             return_logprobs=False, knn_fn=knn, seed=arm_seed)
+            trace, meta = g["trace"], {"hash_appended": g.get("hash_appended"),
+                                       "decoding": g.get("decoding"),
+                                       "seed_scheme": SEED_SCHEME}
         else:
             prev_ans = r.get("final_answer")
             if prev_ans is None:
@@ -171,6 +193,9 @@ def main():
                "n_exemplars": meta.get("n_exemplars"),
                "hash_appended": meta.get("hash_appended"),
                "sec": round(time.time() - ts, 2)}
+        if arm == "resample":
+            rec.update(decoding=meta.get("decoding"), seed_scheme=SEED_SCHEME,
+                       same_as_pass1=(trace == (r.get("trace") or "")))
         f.write(json.dumps(rec) + "\n"); f.flush()
         n_gen += 1
         if a.show_every and (n_gen % a.show_every == 0 or i == len(todo)):

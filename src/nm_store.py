@@ -48,6 +48,28 @@ CLONE = WORK / "_nm_results"
 ARCHIVE_CLONE = WORK / "_nm_archive"
 MAIN_CLONE = WORK / "_nm_main"
 _LOCK = threading.Lock()
+# [FIX 2026-12b] set when GitHub saving has failed for MAX_FAIL_MIN minutes in a row:
+# nm_jobs stops the GPU job then, so hours are never spent on a run nobody can resume.
+BROKEN = threading.Event()
+MAX_FAIL_MIN = float(os.environ.get("FADE_PUSH_MAX_FAIL_MIN", "30"))
+STATUS = {}                      # run -> one-line state of its last GitHub save
+DONE_FILE = "_DONE.json"         # written into a store when its job FINISHED
+
+
+def mark_done(store, **info):
+    """Mark a store finished. The marker travels to GitHub with the store, so a new
+    session sees the job is complete and skips it without loading the model."""
+    Path(store).mkdir(parents=True, exist_ok=True)
+    (Path(store) / DONE_FILE).write_text(json.dumps(
+        {"finished": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"), **info}, indent=1))
+
+
+def is_done(store) -> bool:
+    return (Path(store) / DONE_FILE).exists()
+
+
+def status_lines():
+    return [f"{k}: {v}" for k, v in sorted(STATUS.items())] or ["(no GitHub save yet)"]
 
 # rows are de-duplicated on these keys when shards are merged
 DEDUP_KEYS = {
@@ -55,6 +77,7 @@ DEDUP_KEYS = {
                                 (d.get("trace") or "")[:80]),
     "mpv_probes.jsonl": lambda d: (d.get("id"), d.get("perturbed_question")),
     "baselines.jsonl": lambda d: (d.get("id"), d.get("arm")),
+    "placebo.jsonl": lambda d: (d.get("id"), d.get("arm")),
 }
 
 
@@ -94,7 +117,41 @@ def _sanitise_copy(src, dst):
 
 
 def _auth(url, token):
-    return f"https://{token}@{url}" if token else f"https://{url}"
+    # [FIX 2026-12] token as the PASSWORD (any user name): accepted for classic and
+    # fine-grained tokens alike. 'https://<token>@...' can be refused for the latter.
+    return f"https://fade:{token}@{url}" if token else f"https://{url}"
+
+
+def _hide(text, token):
+    return (text or "").replace(token, "***") if token else (text or "")
+
+
+def check_write(token) -> bool:
+    """[FIX 2026-12] Prove at the START of a run that the token can write to the
+    results repo: push a one-line heartbeat to the results branch. Prints GitHub's
+    reason if not. Hours of GPU time must never depend on an untested token."""
+    if not token:
+        print("  [nm_store] GitHub saving OFF: no token")
+        return False
+    try:
+        with _LOCK:
+            c = _clone(token, refresh=True)
+            (c / "results").mkdir(exist_ok=True)
+            (c / "results" / "_heartbeat.txt").write_text(
+                datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S") + "\n")
+            _run(["git", "add", "-A", "results"], cwd=c)
+            _run(["git", "commit", "-q", "-m", "heartbeat"], cwd=c)
+            p = _run(["git", "push", "origin", f"HEAD:{BRANCH}"], cwd=c)
+    except Exception as e:
+        print(f"  [nm_store] !! GitHub WRITE TEST FAILED: {_hide(str(e), token)}")
+        return False
+    if p.returncode:
+        print(f"  [nm_store] !! GitHub WRITE TEST FAILED: {_hide(p.stderr, token).strip()[:400]}\n"
+              f"     The token must have access to {REPO_URL.split('/', 1)[1].removesuffix('.git')} "
+              f"with Contents: Read and write.")
+        return False
+    print(f"  [nm_store] GitHub write test OK -> {REPO_URL}, branch '{BRANCH}'")
+    return True
 
 
 def _git_identity(c):
@@ -117,7 +174,7 @@ def _clone(token, refresh=False, url=None, dest=None, branch=None):
     r = _run(["git", "clone", "--depth", "1", "--branch", branch, _auth(url, token), str(dest)])
     if r.returncode:
         if "not found in upstream" not in r.stderr and "Remote branch" not in r.stderr:
-            raise RuntimeError(f"clone of {url}@{branch} failed: {r.stderr.strip()[:200]}")
+            raise RuntimeError(f"clone of {url}@{branch} failed: {_hide(r.stderr, token).strip()[:200]}")
         dest.mkdir(parents=True)
         _run(["git", "init", "-q"], cwd=dest)
         _run(["git", "remote", "add", "origin", _auth(url, token)], cwd=dest)
@@ -225,21 +282,26 @@ def publish_main(src, name, token, message=None) -> bool:
                 break
     ok = p is not None and p.returncode == 0
     print(f"  [nm_store] publish results/{name} -> {MAIN_BRANCH}: "
-          f"{'ok' if ok else (p.stderr or '').strip()[:160]}")
+          f"{'ok' if ok else '!! FAILED ' + _hide(p.stderr if p else '', token).strip()[:300]}")
     return ok
 
 
 class Pusher:
     """Checkpoint a store to results/store_<run>_inprogress every `minutes`."""
 
-    def __init__(self, store, run, token, minutes=10, verbose=True, publish=None):
+    def __init__(self, store, run, token, minutes=10, verbose=True, publish=None, first_minutes=2):
         self.store, self.run, self.token = str(store), run, token
         self.publish = PUBLISH_MAIN if publish is None else publish
         self.interval = max(60, int(minutes * 60))
+        # [FIX 2026-12b] the first save comes after 2 minutes, so a broken token or
+        # repo shows up at once; a failed save is retried every 2 minutes, not 10
+        self.first = max(30, int(first_minutes * 60))
+        self.retry = 120
         self.verbose = verbose
         self._stop = threading.Event()
         self._thread = None
         self.last = 0
+        self.fail_since = None
         self.snap = WORK / f"_nm_snap_{run}"
 
     def _log(self, m):
@@ -264,7 +326,7 @@ class Pusher:
                 try:
                     c = _clone(self.token, refresh=True)
                 except Exception as e:
-                    self._log(f"clone failed: {e}")
+                    self._failed(f"clone failed: {_hide(str(e), self.token)}")
                     return False
                 for nm in names:
                     d = c / "results" / nm
@@ -277,25 +339,43 @@ class Pusher:
                     break
         if p is not None and p.returncode == 0:
             self.last = n
+            self.fail_since = None
+            STATUS[self.run] = (f"saved {n} lines at {datetime.datetime.now():%H:%M}"
+                                + (" [FINAL]" if final else ""))
             self._log(f"pushed {n} lines" + (f" (dropped {dropped} torn)" if dropped else "")
                       + (" [FINAL]" if final else ""))
             if final and self.publish:
                 publish_main(self.snap, self.run, self.token)
             return True
-        self._log(f"PUSH FAILED: {(p.stderr or '').strip()[:160]}")
+        self._failed(_hide(p.stderr if p else "", self.token).strip()[:300])
         return False
 
+    def _failed(self, why):
+        now = datetime.datetime.now()
+        self.fail_since = self.fail_since or now
+        mins = (now - self.fail_since).total_seconds() / 60
+        STATUS[self.run] = f"!! SAVE FAILING for {mins:.0f} min: {why[:120]}"
+        self._log(f"!! PUSH FAILED ({mins:.0f} min): {why}")
+        if mins >= MAX_FAIL_MIN:
+            self._log(f"!! GitHub saving has failed for {MAX_FAIL_MIN:.0f} minutes -- "
+                      "stopping the GPU job so no more time is spent on a run that cannot resume")
+            BROKEN.set()
+
     def _loop(self):
-        while not self._stop.wait(self.interval):
+        wait = self.first
+        while not self._stop.wait(wait):
             try:
                 self.push_now()
             except Exception as e:
-                self._log(f"error {e!r}")
+                self._failed(f"error {_hide(repr(e), self.token)}")
+            wait = self.retry if self.fail_since else self.interval
 
     def start(self):
         self._thread = threading.Thread(target=self._loop, daemon=True)
         self._thread.start()
-        self._log(f"every {self.interval // 60} min -> results/store_{self.run}_inprogress")
+        self._log(f"first save in {self.first // 60} min, then every {self.interval // 60} min "
+                  f"-> {REPO_URL} branch '{BRANCH}', results/store_{self.run}_inprogress")
+        STATUS.setdefault(self.run, "started, first save in a few minutes")
         return self
 
     def stop(self, final=True):

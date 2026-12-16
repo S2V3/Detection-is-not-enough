@@ -117,7 +117,7 @@ def run(a) -> None:
     if token:
         run_name = f"nm_{Path(a.out).name}_{a.arm}"          # nm_pilot_rp100, nm_rp_check_rp115, ...
         NS.restore(run_name, out, token)
-        pusher = NS.Pusher(out, run_name, token, minutes=10, publish=False).start()
+        pusher = NS.Pusher(out, run_name, token, minutes=5, publish=False).start()
     else:
         print("  (no GitHub token: results stay in this notebook's output only)")
     done = set()
@@ -469,6 +469,9 @@ def check(a) -> int:
     pick = []
     for v in have.values():
         pick += sorted(v, key=lambda r: r["id"])[:per]
+    global MAX_CAP
+    if a.max_cap is not None:       # [FIX 2026-12b] per-model, set in the notebook and reported
+        MAX_CAP = a.max_cap
     s = summarise(pick)
     rep = {"source": [str(x) for x in a.stores], "arms": {"train_run": s}}
     out = Path(a.out)
@@ -477,6 +480,13 @@ def check(a) -> int:
     md = _markdown(rep, {"train_run": pick})
     (out / "pilot_check.md").write_text(md)
     print(md)
+    # [FIX 2026-12b] the third model must sit in the MIDDLE of the error-rate range;
+    # the rule is fixed before the run (see the plan doc)
+    err = 1 - s["accuracy"]
+    if a.min_error_rate and err < a.min_error_rate and s["verdict"] == "GO":
+        s["verdict"] = (f"FIX FIRST: only {err:.1%} wrong (< {a.min_error_rate:.0%}) -- too few "
+                        "errors for this cell; switch to the smaller model (qwen35-0.8b)")
+    print(f"\n  error rate {err:.1%}")
     print(f"\n  VERDICT: {s['verdict']}")
     return 0 if s["verdict"] == "GO" else 3
 
@@ -507,6 +517,10 @@ def main():
     c = sub.add_parser("check", help="pilot checks on the first N pass-1 rows of a real train run")
     c.add_argument("--stores", nargs="+", required=True, help="the train shard store dirs")
     c.add_argument("--n", type=int, default=200)
+    c.add_argument("--max-cap", type=float, default=None,
+                   help="override the cap-rate limit (share of traces that hit the token cap)")
+    c.add_argument("--min-error-rate", type=float, default=0.0,
+                   help="FIX FIRST if fewer than this share of answers are wrong")
     c.add_argument("--out", default=str(default_out()))
     c.add_argument("--model", default=None, help=argparse.SUPPRESS)
     a = ap.parse_args()

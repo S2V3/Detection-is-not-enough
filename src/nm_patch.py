@@ -67,6 +67,8 @@ TOP_K_NORMALISED = 50
 # Pass a preset name or any HF id to --model; FADE_MODEL sets the default.
 # ---------------------------------------------------------------------------
 MODEL_PRESETS = {
+    "qwen35-0.8b": {"id": "Qwen/Qwen3.5-0.8B", "device_map": "single", "quant": "none"},
+    "qwen35-2b": {"id": "Qwen/Qwen3.5-2B", "device_map": "single", "quant": "none"},
     "qwen35-4b": {"id": "Qwen/Qwen3.5-4B", "device_map": "single", "quant": "none"},
     "qwen35-9b": {"id": "Qwen/Qwen3.5-9B", "device_map": "auto", "quant": "none"},
     "qwen35-9b-4bit": {"id": "Qwen/Qwen3.5-9B", "device_map": "single", "quant": "4bit"},

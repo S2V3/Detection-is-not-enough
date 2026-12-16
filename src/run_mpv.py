@@ -238,8 +238,10 @@ def main():
                         "decoding": g.get("decoding")})
             f.write(json.dumps(rec) + "\n"); f.flush()
             n_gen += 1
-        if a.show_every and n_gen % a.show_every == 0:
-            print(f"  [{i}/{len(plan)}] {(time.time()-t0)/n_gen:.1f}s/probe", flush=True)
+            # [FIX 2026-12b] report only right after a NEW probe: on a resume the
+            # first probes are all skipped (n_gen == 0), and 0 % k == 0 divided by 0
+            if a.show_every and n_gen % a.show_every == 0:
+                print(f"  [{i}/{len(plan)}] {(time.time()-t0)/n_gen:.1f}s/probe", flush=True)
     f.close()
     print(f"\n  done: {n_gen} new probes in {(time.time()-t0)/3600:.2f} h  -> {out_path}")
     print("  gold was never opened.  Score with:  python score_mpv.py --store", a.store)
