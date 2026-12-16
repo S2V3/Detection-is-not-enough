@@ -4,7 +4,7 @@ Code and results for the paper
 
 > **Detection Is Not Enough: Targeted Retries Break Correct Answers**
 > Vaidehi Hegde, Indian Institute of Technology (Indian School of Mines) Dhanbad
-> arXiv: [2610.30200](https://arxiv.org/abs/2610.30200) (version 2). The PDF and LaTeX source are in [`paper_v2/`](paper_v2/).
+> arXiv: [2610.30200](https://arxiv.org/abs/2610.30200) (version 2).
 
 Version 2 asks what happens after a detector flags an answer. A detect-then-retry pipeline is run on Qwen3.5-2B and Qwen3.5-4B (GSM8K-Platinum and GSM-Symbolic P1), and on every flagged question a *targeted* retry, which names a predicted error type, is compared with a *generic* retry. The main results:
 
@@ -16,7 +16,7 @@ Version 1 (LLaMA-2-7B-chat on GSM8K, the static detector and the metamorphic pro
 
 ## Check the version 2 numbers (CPU only)
 
-The stored outputs of every version 2 run are in `results/nm_qwen35_*` (one folder per model, split and shard). The tables in the paper come from two reports that are already in the repository:
+The stored outputs of every version 2 run are in `results/nm_qwen35_*` (one folder per model, split and shard). The tables in the paper come from two reports in the repository:
 
 - [`results/nm_reports_v2/v2_report.md`](results/nm_reports_v2/v2_report.md): targeted against generic retries, the control experiment, the break-even rule per retry, the per-question rule, and the probe-gated policies. Produced by `src/nm_v2.py`.
 - [`results/nm_reports/breakeven_cells.md`](results/nm_reports/breakeven_cells.md) and `results/nm_reports/qwen35_*_v3/`: detector AUROC, first-attempt accuracy and the held-out break-even predictions. Produced by `src/nm_tables.py` and `src/nm_breakeven.py`.
@@ -25,14 +25,14 @@ A few numbers in the text (the control experiment split by targeted prompt and g
 
 ```bash
 pip install -r requirements.txt
-python src/v2_checks/control_details.py
+python src/control_details.py
 ```
 
-It downloads the original GSM8K test answers once from `github.com/openai/grade-school-math`. [`REPRODUCE.md`](REPRODUCE.md) maps each number in the paper to its source. The figures are drawn by `paper_v2/figures/make_figures.py` from numbers copied out of these reports.
+It downloads the original GSM8K test answers once from `github.com/openai/grade-school-math`.
 
 ## Running the version 2 pipeline
 
-The runs used Kaggle (two NVIDIA T4s). The Qwen models were prompted as plain text without their chat template, with thinking disabled, repetition penalty 1.15 and at most 1,024 new tokens. The notebooks run in this order:
+The runs used Kaggle (two NVIDIA T4s). The Qwen models were prompted as plain text without their chat template, with thinking disabled, repetition penalty 1.15 and at most 1,024 new tokens. Every notebook in `notebooks/` clones this repository and drives `src/nm_jobs.py`. They run in this order:
 
 | Stage | Notebook |
 |---|---|
@@ -42,9 +42,10 @@ The runs used Kaggle (two NVIDIA T4s). The Qwen models were prompted as plain te
 | held-out calibration and GSM-Symbolic P1 | `fade_qwen_extras_kaggle.ipynb`, `fade_qwen2b_heldout_kaggle.ipynb` |
 | baseline re-runs after a resampling fix | `fade_qwen_resample_fix_kaggle.ipynb`, `fade_qwen2b_resample_fix_kaggle.ipynb` |
 | control experiment (every question retried four ways) | `fade_v2_placebo_kaggle.ipynb` (`src/run_placebo.py`) |
-| scoring and tables (CPU) | `fade_score_kaggle.ipynb`, `fade_v2_analysis_kaggle.ipynb` |
+| scoring and tables (CPU) | `fade_score_kaggle.ipynb`, `fade_v2_analysis_kaggle.ipynb` (`src/nm_v2.py`) |
 | repairing interrupted stores, if needed | `fade_heal_stores_kaggle.ipynb` |
-| code tests without a GPU | `fade_tests_kaggle.ipynb` (the same tests are in `tests/`) |
+| code tests without a GPU | `fade_tests_kaggle.ipynb` |
+| LLaMA-2 comparison runs | `fade_llama_compare_kaggle.ipynb` |
 
 In the code the control experiment is called the *placebo* and the targeted retry the *typed* retry or *cure*.
 
@@ -80,12 +81,9 @@ Detection-is-not-enough/
 ├── REPRODUCE.md            paper number -> script -> stored output
 ├── requirements.txt
 ├── CITATION.cff
-├── paper_v2/               version 2 PDF, LaTeX source and figures
 ├── src/                    all pipeline code (flat; run every command from src/)
 │   ├── artifacts/          fixed seed selection and evaluation order
-│   ├── v2_checks/          extra checks for version 2
 │   └── check_paper_numbers.py
-├── tests/                  code tests with the model stubbed out (CPU)
 ├── notebooks/              the Kaggle notebooks that ran each stage
 └── results/
     ├── paper_v1/           the stored outputs behind version 1's test results

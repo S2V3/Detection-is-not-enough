@@ -10,12 +10,12 @@ Stored outputs are in `results/nm_qwen35_{2b,4b}_v3_*`. Correctness is scored ag
 | Recall, false-alarm rate, precision (Table 1) | e.g. Qwen3.5-4B Platinum 16/30, 34/370, 16/50 | flagged and correct counts in `v2_report.md` section 2 |
 | Targeted vs generic retry on flagged questions (Table 3, Fig. 1) | broke 68 vs 37 of 202; discordant 41/10, p = 1.47e-5; fixed 63 vs 57 of 132, p = 0.441 | `results/nm_reports_v2/v2_report.md`, section 2 |
 | Control experiment (Section 5, Fig. 2) | broke 7 / 5 / 23 / 18 of 370; told-wrong vs random type p = 0.000534 | `v2_report.md`, section 4 |
-| Control experiment, targeted prompts vs generic fallbacks; by error type (Section 5, Appendix C) | 18/313 vs 1/59; random AL 0/71, CE 8/110, SM 7/94, WP 9/97 | `python src/v2_checks/control_details.py split bytype` (scored against the original GSM8K answers) |
+| Control experiment, targeted prompts vs generic fallbacks; by error type (Section 5, Appendix C) | 18/313 vs 1/59; random AL 0/71, CE 8/110, SM 7/94, WP 9/97 | `python src/control_details.py split bytype` (scored against the original GSM8K answers) |
 | Break-even per retry (Section 6, Fig. 3) | e.g. Qwen3.5-2B targeted 52.2%, generic 40.3% at precision 47.1% | `v2_report.md`, section 3 |
 | Held-out prediction checks (Section 6) | +12 [-6, 31] vs 7; +8 [-3, 20] vs 11; LLaMA-2 +19 [4, 35] vs 3 | `results/nm_reports/breakeven_cells.md` |
 | Per-question rule vs global threshold (Section 6, Appendix A) | -2 [-6, 2], -5 [-13, 3], +1 [-8, 10] | `v2_report.md`, section 1 |
 | Probe-gated retries (Section 7, Fig. 4, Appendix B) | Qwen3.5-2B -7 [-23, 9] to +9 [3, 16] | `v2_report.md`, section 5 |
-| Retracted equations in first-attempt traces (Section 8) | 3.2%, 6.8%, 10.8% | `python src/v2_checks/control_details.py selfcorr` |
+| Retracted equations in first-attempt traces (Section 8) | 3.2%, 6.8%, 10.8% | `python src/control_details.py selfcorr` |
 | Type predictor vs rules (Appendix D) | 74/103, 57/66, 22/28 | `TYPE HEAD` lines printed by `score_mpv.py` |
 
 ## Version 1
